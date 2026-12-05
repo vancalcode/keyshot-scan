@@ -1,0 +1,271 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { withConfig } from "../config";
+import { atr, ema } from "../indicators";
+import type { Bar, Instrument } from "../types";
+import { analyzeInstrument } from "./analyze";
+import { computeBias } from "./bias";
+import { channelConflicts, scanTimeframe } from "./structure";
+
+const NOW = Date.parse("2026-12-05T17:37:00+08:00");
+
+const SS: Instrument = {
+  id: "fut.SS",
+  name: "不锈钢",
+  venue: "SHFE",
+  kind: "futures",
+  root: "SS",
+  priority: "core",
+  notes: "有清晰 EQ 才看重",
+  snapshotContract: "SS2701",
+  contractQuality: "main",
+};
+
+interface RawBar {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  oi?: number;
+}
+
+function load(name: string): RawBar[] {
+  const file = path.join(__dirname, "fixtures", name);
+  return JSON.parse(readFileSync(file, "utf8")) as RawBar[];
+}
+
+function toBars(rows: RawBar[], timeframe: Bar["timeframe"], contract = "SS2701"): Bar[] {
+  return rows.map((row) => ({
+    contract,
+    timeframe,
+    time: row.time,
+    open: row.open,
+    high: row.high,
+    low: row.low,
+    close: row.close,
+    volume: row.volume,
+    oi: row.oi,
+    confirm: true,
+    source: "sina",
+  }));
+}
+
+function ssInput(patch?: { confirmSignal?: boolean }) {
+  const m60 = toBars(load("ss2701-60m.json"), "60m");
+  const daily = toBars(load("ss2701-daily.json"), "1d");
+  if (patch?.confirmSignal === false) {
+    const signal = m60.find((bar) => bar.time.startsWith("2026-12-04 22:00"));
+    if (signal) signal.confirm = false;
+  }
+  return { instrument: SS, contract: "SS2701", barsByTf: { "60m": m60, "1d": daily }, nowMs: NOW };
+}
+
+describe("SS2701 regression", () => {
+  it("is a 60m long hard signal at the documented prices", () => {
+    const result = analyzeInstrument(ssInput());
+    expect(result.column).toBe("HARD_SIGNAL");
+    expect(result.side).toBe("long");
+    expect(result.primary?.eqPrice).toBeGreaterThan(13760);
+    expect(result.primary?.eqPrice).toBeLessThan(13775);
+    expect(result.primary?.members.some((member) => member.price === 13770)).toBe(true);
+    expect(result.primary?.members.some((member) => member.price === 13765)).toBe(true);
+    expect(result.primary?.sweepExtreme).toBe(13740);
+    expect(result.primary?.signalTime).toBe("2026-12-04 22:00:00");
+    expect(result.primary?.signalOhlc).toEqual([13795, 13840, 13740, 13790]);
+    expect(result.invalidate).toContain("13740");
+    expect(result.primary?.entry).toBe(13790);
+    expect(result.primary?.stop).toBeLessThan(13740);
+    expect(result.levels?.lines.some((line) => line.kind === "entry")).toBe(true);
+    expect(result.levels?.lines.some((line) => line.kind === "stop")).toBe(true);
+    expect(result.summary).toContain("11-30 10:00");
+    expect(result.summary).toContain("12-04 22:00");
+    const targets = result.levels?.lines.filter((line) => line.kind === "target") ?? [];
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.every((line) => line.price > 13840)).toBe(true);
+    expect(targets.some((line) => Math.abs(line.price - 13995) < 30 || line.price >= 13990)).toBe(true);
+    expect(result.bias.direction).toBe("off");
+    expect(result.bias.applied).toBe(false);
+    expect(result.reference.direction).toBe("bull");
+  });
+
+  it("ignores the future-dated anomaly bar", () => {
+    const frame = scanTimeframe(toBars(load("ss2701-60m.json"), "60m"), withConfig({}), "60m", "futures_60m");
+    expect(frame.setups.some((setup) => setup.signalTime?.startsWith("2026-12-07"))).toBe(false);
+    expect(frame.swings.some((swing) => swing.time.startsWith("2026-12-07"))).toBe(false);
+  });
+
+  it("does not promote an unconfirmed signal bar", () => {
+    const result = analyzeInstrument(ssInput({ confirmSignal: false }));
+    expect(result.column).not.toBe("HARD_SIGNAL");
+    expect(result.primary?.signalTime).not.toBe("2026-12-04 22:00:00");
+  });
+
+  it("keeps the hard signal when the direction filter is explicitly off", () => {
+    const on = analyzeInstrument({ ...ssInput(), cfg: withConfig({ biasFilterEnabled: false }) });
+    const base = analyzeInstrument(ssInput());
+    expect(on.column).toBe(base.column);
+    expect(on.primary?.signalTime).toBe(base.primary?.signalTime);
+  });
+
+  it("still passes SS2701 when the default EMA20 filter is turned on", () => {
+    const result = analyzeInstrument({ ...ssInput(), cfg: withConfig({ biasFilterEnabled: true }) });
+    expect(result.bias.direction).toBe("bull");
+    expect(result.column).toBe("HARD_SIGNAL");
+  });
+
+  it("caps SS2701 to watch when the close band is 0.04 ATR or the stack is required", () => {
+    const band = analyzeInstrument({
+      ...ssInput(),
+      cfg: withConfig({ biasFilterEnabled: true, biasCloseBandAtrK: 0.04 }),
+    });
+    expect(band.bias.direction).toBe("neutral");
+    expect(band.column).toBe("WATCH");
+
+    const stack = analyzeInstrument({
+      ...ssInput(),
+      cfg: withConfig({ biasFilterEnabled: true, biasMode: "ema_stack" }),
+    });
+    expect(stack.bias.direction).toBe("neutral");
+    expect(stack.column).toBe("WATCH");
+  });
+});
+
+describe("daily EMA20 figures from the saved SS2701 daily bars", () => {
+  it("matches the published EMA, slope and simple ATR", () => {
+    const daily = toBars(load("ss2701-daily.json"), "1d");
+    const closes = daily.map((bar) => bar.close);
+    const series = ema(closes, 20);
+    expect(series[series.length - 1]).toBeCloseTo(13822.42, 2);
+    expect(series[series.length - 1] - series[series.length - 1 - 5]).toBeCloseTo(48.71, 2);
+    expect(atr(daily, 14)).toBeCloseTo(205, 1);
+    const bias = computeBias(daily, withConfig({ biasFilterEnabled: true }), "SS2701");
+    expect(bias.direction).toBe("bull");
+    expect(bias.emaLast).toBeCloseTo(13822.42, 2);
+  });
+});
+
+describe("channel and shallow sweep", () => {
+  it("does not fade a long inside an up channel", () => {
+    const bars = toBars(load("ss2701-60m.json"), "60m");
+    const frame = scanTimeframe(bars, withConfig({}), "60m", "futures_60m");
+    expect(frame.channel.direction).toBe("up");
+    expect(channelConflicts(frame.channel, "long")).toBe(false);
+    expect(channelConflicts(frame.channel, "short")).toBe(true);
+  });
+
+  it("rejects a shallow pierce", () => {
+    const bars: Bar[] = [];
+    for (let i = 0; i < 40; i++) {
+      const low = i === 8 || i === 20 ? 100 : 103;
+      const high = low + 2;
+      bars.push({
+        contract: "TEST",
+        timeframe: "60m",
+        time: `2026-11-${String((i % 27) + 1).padStart(2, "0")} ${String(i % 24).padStart(2, "0")}:00:00`,
+        open: low + 1,
+        high,
+        low,
+        close: low + 1.2,
+        volume: 10,
+        confirm: true,
+        source: "sina",
+      });
+    }
+    // Unique times
+    bars.forEach((bar, index) => {
+      const day = 1 + Math.floor(index / 8);
+      const hour = (index % 8) + 10;
+      bar.time = `2026-11-${String(day).padStart(2, "0")} ${String(hour).padStart(2, "0")}:00:00`;
+    });
+    const pierce = bars[28];
+    pierce.low = 99.95;
+    pierce.high = 102;
+    pierce.open = 101.5;
+    pierce.close = 101.2;
+    const frame = scanTimeframe(bars, withConfig({ eqTolAtrK: 0.5, eqTolAtrCapK: 2, minSweepDepthTolK: 2 }), "60m");
+    expect(frame.setups.some((setup) => setup.complete && setup.sweepExtreme != null && setup.sweepExtreme > 99.9)).toBe(false);
+  });
+});
+
+describe("cross-timeframe equal levels", () => {
+  it("confirms a 5m equal high only when it sits near the 1H key level", () => {
+    const hourly: Bar[] = [];
+    for (let i = 0; i < 30; i++) {
+      const high = i === 10 ? 100 : 96;
+      hourly.push({
+        contract: "BTC-USDT-SWAP",
+        timeframe: "1H",
+        time: `2026-12-01 ${String(i).padStart(2, "0")}:00:00`,
+        open: high - 1,
+        high,
+        low: high - 3,
+        close: high - 1.2,
+        volume: 1,
+        confirm: true,
+        source: "okx",
+      });
+    }
+    const five = (offset: number): Bar[] => {
+      const bars: Bar[] = [];
+      for (let i = 0; i < 36; i++) {
+        const day = 2;
+        const totalMin = i * 5;
+        const hour = Math.floor(totalMin / 60);
+        const minute = totalMin % 60;
+        let high = 90 + offset;
+        if (i === 10 || i === 22) high = 100 + offset;
+        const low = high - 1.2;
+        bars.push({
+          contract: "BTC-USDT-SWAP",
+          timeframe: "5m",
+          time: `2026-12-0${day} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00`,
+          open: high - 0.4,
+          high,
+          low,
+          close: high - 0.5,
+          volume: 1,
+          confirm: true,
+          source: "okx",
+        });
+      }
+      const sweep = bars[30];
+      sweep.high = 100.6 + offset;
+      sweep.low = 99 + offset;
+      sweep.open = 99.6 + offset;
+      sweep.close = 99.4 + offset;
+      return bars;
+    };
+    const instrument: Instrument = {
+      id: "okx.BTC",
+      name: "BTC",
+      venue: "OKX",
+      kind: "okx_swap",
+      root: "BTC",
+      priority: "core",
+      snapshotContract: "BTC-USDT-SWAP",
+      contractQuality: "main",
+      okxInstId: "BTC-USDT-SWAP",
+    };
+    const near = analyzeInstrument({
+      instrument,
+      contract: "BTC-USDT-SWAP",
+      nowMs: Date.parse("2026-12-03T00:00:00+08:00"),
+      barsByTf: { "1H": hourly, "5m": five(0), "1d": [] },
+      cfg: withConfig({ eqTolMinPriceK: 0.0001, eqTolAtrK: 0.8, eqTolAtrCapK: 3, biasMinDailyBars: 999 }),
+    });
+    expect(near.primary?.eqDiscovery === "xtf_map" || near.primary?.xtfConfirmed).toBe(true);
+
+    const far = analyzeInstrument({
+      instrument,
+      contract: "BTC-USDT-SWAP",
+      nowMs: Date.parse("2026-12-03T00:00:00+08:00"),
+      barsByTf: { "1H": hourly, "5m": five(40), "1d": [] },
+      cfg: withConfig({ eqTolMinPriceK: 0.0001, eqTolAtrK: 0.8, eqTolAtrCapK: 3, biasMinDailyBars: 999 }),
+    });
+    expect(far.primary?.eqDiscovery).not.toBe("xtf_map");
+    expect(far.primary?.xtfConfirmed).not.toBe(true);
+  });
+});

@@ -1,0 +1,190 @@
+/** Domain types for the Keyshotvv scanner. Field meanings follow design doc v1.1.1. */
+
+export type ColumnStatus =
+  | "HARD_SIGNAL"
+  | "CANDIDATE"
+  | "WATCH"
+  | "NO_STRUCTURE"
+  | "NO_DATA";
+
+export type Side = "long" | "short";
+export type EqualSide = "high" | "low";
+export type Timeframe = "1d" | "4H" | "1H" | "60m" | "15m" | "5m";
+export type Venue = "DCE" | "SHFE" | "CZCE" | "INE" | "GFEX" | "OKX";
+export type BiasDirection = "bull" | "bear" | "neutral" | "unknown" | "off";
+export type BiasMode = "ema20_slope" | "ema_stack";
+export type DataOrigin = "snapshot" | "live";
+export type BarSource = "okx" | "sina";
+
+export type LayerName =
+  | "main_1h"
+  | "futures_60m"
+  | "futures_daily"
+  | "fast_15m"
+  | "fast_5m"
+  | "xtf";
+
+export interface Instrument {
+  id: string;
+  name: string;
+  venue: Venue;
+  kind: "futures" | "okx_swap";
+  root: string;
+  priority: "core" | "conditional" | "user_override";
+  relatedGroup?: string;
+  notes?: string;
+  /** Snapshot-time contract. Live scans may replace it. */
+  snapshotContract: string;
+  contractQuality: "main" | "degraded";
+  okxInstId?: string;
+}
+
+export interface Bar {
+  contract: string;
+  timeframe: Timeframe;
+  /** Asia/Shanghai. Daily is YYYY-MM-DD; intraday is YYYY-MM-DD HH:mm:ss. */
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  oi?: number;
+  confirm: boolean;
+  anomaly?: boolean;
+  source: BarSource;
+}
+
+export interface SwingPoint {
+  time: string;
+  index: number;
+  price: number;
+  side: EqualSide;
+}
+
+export interface EqualLevel {
+  side: EqualSide;
+  price: number;
+  members: { time: string; price: number; index: number }[];
+  toleranceUsed: number;
+  quality: "clear" | "messy";
+  eqTf: Timeframe;
+  structureTf?: Timeframe | null;
+  discovery: "native" | "xtf_map";
+}
+
+export interface TargetLevel {
+  price: number;
+  label: string;
+  kind: "opposite_liquidity" | "planned";
+}
+
+export interface Setup {
+  side: Side;
+  layer: LayerName;
+  eqPrice: number;
+  members: { time: string; price: number }[];
+  tolerance: number;
+  sweepExtreme?: number;
+  sweepTime?: string;
+  signalTime?: string;
+  signalOhlc?: [number, number, number, number];
+  complete: boolean;
+  missing?: "sweep" | "signal";
+  filtered?: "channel_no_fade" | "bias_counter";
+  exhausted?: boolean;
+  invalidated?: boolean;
+  trueBreak?: boolean;
+  eqTf: Timeframe;
+  structureTf?: Timeframe | null;
+  eqDiscovery: "native" | "xtf_map";
+  xtfConfirmed?: boolean;
+  bias: BiasDirection;
+  biasStateNote?: string;
+  capColumn?: ColumnStatus | null;
+  entry?: number;
+  stop?: number;
+  observation?: number;
+  targets: TargetLevel[];
+  invalidateText?: string;
+  atr: number;
+  ageBars?: number;
+}
+
+export interface DirectionBias {
+  contract: string;
+  tf: "1d";
+  asOfBar: string | null;
+  direction: BiasDirection;
+  emaPeriod: number;
+  emaLast?: number;
+  closeLast?: number;
+  emaSlope?: number;
+  atrDaily?: number;
+  flatEps?: number;
+  mode: BiasMode;
+  reason?: string;
+  /** True when this value was applied to column assignment. */
+  applied: boolean;
+}
+
+export interface ChartMarker {
+  time: string;
+  position: "aboveBar" | "belowBar";
+  text: string;
+  kind: "eq" | "sweep" | "signal";
+}
+
+export interface PriceLine {
+  price: number;
+  title: string;
+  kind: "eq" | "entry" | "observation" | "stop" | "target";
+  planned?: boolean;
+}
+
+export interface ChartLevels {
+  lines: PriceLine[];
+  markers: ChartMarker[];
+  /** Timeframe the signal was found on. Lines still draw on other timeframes. */
+  sourceTf?: Timeframe;
+}
+
+export interface Candle {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface WorkbenchRow {
+  id: string;
+  symbol: string;
+  contract: string;
+  venue: Venue;
+  column: ColumnStatus;
+  layer: string;
+  sideLabel: string;
+  side: Side | null;
+  summary: string;
+  invalidate: string;
+  nextAction: string;
+  lastLabel: string;
+  tags: string[];
+  priority: Instrument["priority"];
+  relatedGroup?: string;
+  contractQuality: "main" | "degraded";
+  biasLabel: string;
+  biasNote: string;
+  sourceNote: string;
+  error?: string;
+}
+
+export interface BoardSnapshot {
+  origin: DataOrigin;
+  scannedAt: string;
+  title: string;
+  cutoffNote: string;
+  rows: WorkbenchRow[];
+  errors: string[];
+}

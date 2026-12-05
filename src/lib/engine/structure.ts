@@ -1,0 +1,374 @@
+import type { ScanConfig } from "../config";
+import { atr, detectChannel, findSwings, type Channel } from "../indicators";
+import { tfLabel, trimPrice } from "../format";
+import type { Bar, EqualLevel, EqualSide, Setup, Side, SwingPoint, TargetLevel, Timeframe } from "../types";
+
+export interface FrameResult {
+  tf: Timeframe;
+  atr: number;
+  tol: number;
+  swings: SwingPoint[];
+  eqs: EqualLevel[];
+  setups: Setup[];
+  channel: Channel;
+  closedCount: number;
+}
+
+function tolerance(atrValue: number, price: number, cfg: ScanConfig): number {
+  const raw = atrValue * cfg.eqTolAtrK;
+  const min = price * cfg.eqTolMinPriceK;
+  const max = atrValue * cfg.eqTolAtrCapK;
+  return Math.min(Math.max(raw, min), Math.max(max, min));
+}
+
+export function clusterEquals(
+  swings: SwingPoint[],
+  side: EqualSide,
+  tol: number,
+  cfg: ScanConfig,
+  tf: Timeframe,
+  sep = cfg.eqMinSepBars,
+  span = cfg.eqMinSpanBars,
+): EqualLevel[] {
+  const points = swings.filter((swing) => swing.side === side).sort((a, b) => a.price - b.price);
+  if (points.length === 0) return [];
+  const groups: SwingPoint[][] = [];
+  for (const point of points) {
+    const group = groups[groups.length - 1];
+    if (!group) {
+      groups.push([point]);
+      continue;
+    }
+    const mean = group.reduce((sum, item) => sum + item.price, 0) / group.length;
+    if (Math.abs(point.price - mean) <= tol) group.push(point);
+    else groups.push([point]);
+  }
+
+  const levels: EqualLevel[] = [];
+  for (const group of groups) {
+    const ordered = group.slice().sort((a, b) => a.index - b.index);
+    const kept: SwingPoint[] = [];
+    for (const point of ordered) {
+      const prev = kept[kept.length - 1];
+      if (!prev || point.index - prev.index >= sep) kept.push(point);
+    }
+    if (kept.length < 2) continue;
+    if (kept[kept.length - 1].index - kept[0].index < span) continue;
+    const price = kept.reduce((sum, item) => sum + item.price, 0) / kept.length;
+    const maxDev = kept.reduce((dev, item) => Math.max(dev, Math.abs(item.price - price)), 0);
+    const quality = maxDev > tol || (price > 0 && maxDev / price > 0.004) ? "messy" : "clear";
+    levels.push({
+      side,
+      price,
+      members: kept.map((item) => ({ time: item.time, price: item.price, index: item.index })),
+      toleranceUsed: tol,
+      quality,
+      eqTf: tf,
+      structureTf: null,
+      discovery: "native",
+    });
+  }
+  return levels;
+}
+
+function signalOk(bar: Bar, side: Side, level: number, cfg: ScanConfig): boolean {
+  const range = bar.high - bar.low;
+  if (!(range > 0)) return false;
+  const body = Math.abs(bar.close - bar.open);
+  if (side === "long") {
+    if (!(bar.close > level)) return false;
+    const lower = Math.min(bar.open, bar.close) - bar.low;
+    return lower >= cfg.signalWickRatio * range || (bar.close > bar.open && body >= cfg.signalBodyRatio * range);
+  }
+  if (!(bar.close < level)) return false;
+  const upper = bar.high - Math.max(bar.open, bar.close);
+  return upper >= cfg.signalWickRatio * range || (bar.close < bar.open && body >= cfg.signalBodyRatio * range);
+}
+
+function closesThrough(bar: Bar, side: Side, level: number): boolean {
+  return side === "long" ? bar.close > level : bar.close < level;
+}
+
+interface Eval {
+  complete: boolean;
+  missing?: "sweep" | "signal";
+  trueBreak?: boolean;
+  sweepExtreme?: number;
+  sweepTime?: string;
+  signalTime?: string;
+  signalOhlc?: [number, number, number, number];
+}
+
+function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, cfg: ScanConfig): Eval {
+  const side: Side = eq.side === "low" ? "long" : "short";
+  const last = eq.members.reduce((max, member) => Math.max(max, member.index), 0);
+  const level = eq.price;
+  const pierceEps = cfg.pierceEpsTolK * tol;
+  const minDepth = cfg.minSweepDepthTolK * tol;
+  const maxDepth = cfg.maxSweepDepthAtrK * atrValue;
+
+  for (let i = last + 1; i < bars.length; i++) {
+    const pierced = side === "long" ? bars[i].low < level - pierceEps : bars[i].high > level + pierceEps;
+    if (!pierced) continue;
+
+    let extreme = side === "long" ? bars[i].low : bars[i].high;
+    let extremeTime = bars[i].time;
+    let signal: Bar | null = null;
+    let consumed = 1;
+    const lastK = Math.min(cfg.pierceMaxBars, bars.length - i);
+    for (let k = 0; k < lastK; k++) {
+      consumed = k + 1;
+      const bar = bars[i + k];
+      if (side === "long") {
+        if (bar.low < extreme) {
+          extreme = bar.low;
+          extremeTime = bar.time;
+        }
+        if (bar.close > level) {
+          signal = bar;
+          break;
+        }
+      } else {
+        if (bar.high > extreme) {
+          extreme = bar.high;
+          extremeTime = bar.time;
+        }
+        if (bar.close < level) {
+          signal = bar;
+          break;
+        }
+      }
+    }
+
+    if (!signal) {
+      i += consumed - 1;
+      continue;
+    }
+
+    const depth = side === "long" ? level - extreme : extreme - level;
+    if (depth < minDepth) {
+      i = i + consumed - 1;
+      continue;
+    }
+    if (depth > maxDepth) {
+      return { complete: false, trueBreak: true, sweepExtreme: extreme, sweepTime: extremeTime };
+    }
+
+    let chosen: Bar | null = signalOk(signal, side, level, cfg) ? signal : null;
+    if (!chosen && cfg.signalExtraBars > 0) {
+      const next = bars[bars.indexOf(signal) + 1];
+      if (next && closesThrough(next, side, level) && signalOk(next, side, level, cfg)) chosen = next;
+    }
+    if (!chosen) {
+      return {
+        complete: false,
+        missing: "signal",
+        sweepExtreme: extreme,
+        sweepTime: extremeTime,
+        signalTime: signal.time,
+        signalOhlc: [signal.open, signal.high, signal.low, signal.close],
+      };
+    }
+    return {
+      complete: true,
+      sweepExtreme: extreme,
+      sweepTime: extremeTime,
+      signalTime: chosen.time,
+      signalOhlc: [chosen.open, chosen.high, chosen.low, chosen.close],
+    };
+  }
+  return { complete: false, missing: "sweep" };
+}
+
+export function channelConflicts(channel: Channel, side: Side): boolean {
+  if (!channel.active || !channel.direction) return false;
+  return (channel.direction === "up" && side === "short") || (channel.direction === "down" && side === "long");
+}
+
+function invalidatedAfter(bars: Bar[], side: Side, extreme: number, signalTime: string): boolean {
+  const start = bars.findIndex((bar) => bar.time === signalTime);
+  if (start < 0) return false;
+  for (let i = start + 1; i < bars.length; i++) {
+    if (!bars[i].confirm) continue;
+    if (side === "long" && bars[i].close < extreme) return true;
+    if (side === "short" && bars[i].close > extreme) return true;
+  }
+  return false;
+}
+
+function exhaustedAfter(bars: Bar[], side: Side, entry: number, signalTime: string, atrValue: number, cfg: ScanConfig): boolean {
+  const start = bars.findIndex((bar) => bar.time === signalTime);
+  if (start < 0 || atrValue <= 0) return false;
+  let best = 0;
+  for (let i = start; i < bars.length; i++) {
+    const favorable = side === "long" ? bars[i].high - entry : entry - bars[i].low;
+    best = Math.max(best, favorable);
+  }
+  const last = bars[bars.length - 1].close;
+  const away = side === "long" ? last - entry : entry - last;
+  if (best > cfg.exhaustAtrK * atrValue && away > cfg.exhaustAtrK * atrValue * 0.6) return true;
+  const age = bars.length - 1 - start;
+  return age > cfg.exhaustMaxBars && Math.abs(last - entry) > 1.5 * atrValue;
+}
+
+export function buildTargets(
+  side: Side,
+  entry: number,
+  stop: number,
+  signalBar: Bar,
+  swings: SwingPoint[],
+  eqs: EqualLevel[],
+  bars: Bar[],
+  tol: number,
+  plannedR: number,
+): TargetLevel[] {
+  const risk = Math.abs(entry - stop);
+  const minDist = Math.max(tol, risk * 0.4);
+  const sweptThrough = (index: number, price: number) => {
+    const eps = tol * 0.25;
+    for (let i = index + 1; i < bars.length; i++) {
+      if (side === "long" && bars[i].high > price + eps) return true;
+      if (side === "short" && bars[i].low < price - eps) return true;
+    }
+    return false;
+  };
+  const beyondSignal = side === "long" ? signalBar.high : signalBar.low;
+  const farEnough = (price: number) =>
+    side === "long" ? price > Math.max(entry + minDist, beyondSignal) : price < Math.min(entry - minDist, beyondSignal);
+  const pools: { price: number; eq: boolean }[] = [];
+  for (const level of eqs) {
+    if (level.quality !== "clear") continue;
+    const lastMember = level.members.reduce((max, member) => Math.max(max, member.index), 0);
+    if (!farEnough(level.price) || sweptThrough(lastMember, level.price)) continue;
+    if (side === "long" && level.side === "high") pools.push({ price: level.price, eq: true });
+    if (side === "short" && level.side === "low") pools.push({ price: level.price, eq: true });
+  }
+  for (const swing of swings) {
+    if (!farEnough(swing.price) || sweptThrough(swing.index, swing.price)) continue;
+    if (side === "long" && swing.side === "high") pools.push({ price: swing.price, eq: false });
+    if (side === "short" && swing.side === "low") pools.push({ price: swing.price, eq: false });
+  }
+  pools.sort((a, b) => (side === "long" ? a.price - b.price : b.price - a.price));
+  const picked: TargetLevel[] = [];
+  const mergeGap = Math.max(tol * 2, risk * 0.35);
+  for (const pool of pools) {
+    if (picked.some((item) => Math.abs(item.price - pool.price) <= mergeGap)) continue;
+    picked.push({
+      price: pool.price,
+      kind: "opposite_liquidity",
+      label: pool.eq ? "目标 · 对侧等点" : "目标 · 对侧流动性",
+    });
+    if (picked.length >= 2) break;
+  }
+  if (picked.length === 0 && risk > 0) {
+    picked.push({
+      price: side === "long" ? entry + plannedR * risk : entry - plannedR * risk,
+      kind: "planned",
+      label: "计划目标",
+    });
+  }
+  return picked;
+}
+
+function shell(eq: EqualLevel, atrValue: number, layer: Setup["layer"]): Setup {
+  return {
+    side: eq.side === "low" ? "long" : "short",
+    layer,
+    eqPrice: eq.price,
+    members: eq.members.map((member) => ({ time: member.time, price: member.price })),
+    tolerance: eq.toleranceUsed,
+    complete: false,
+    eqTf: eq.eqTf,
+    structureTf: eq.structureTf ?? null,
+    eqDiscovery: eq.discovery,
+    bias: "off",
+    targets: [],
+    atr: atrValue,
+    ageBars: undefined,
+  };
+}
+
+export function scanTimeframe(
+  bars: Bar[],
+  cfg: ScanConfig,
+  tf: Timeframe,
+  layer: Setup["layer"] = "futures_60m",
+  sep = cfg.eqMinSepBars,
+  span = cfg.eqMinSpanBars,
+): FrameResult {
+  const closed = bars.filter((bar) => !bar.anomaly && (!cfg.requireClosedBar || bar.confirm));
+  const atrValue = atr(closed, cfg.atrPeriod);
+  const price = closed.at(-1)?.close ?? 0;
+  const tol = tolerance(atrValue, price, cfg);
+  const swings = findSwings(closed, cfg.swingLeft, cfg.swingRight);
+  const eqs = [
+    ...clusterEquals(swings, "high", tol, cfg, tf, sep, span),
+    ...clusterEquals(swings, "low", tol, cfg, tf, sep, span),
+  ];
+  const channel = detectChannel(
+    closed,
+    atrValue,
+    cfg.channelLookback,
+    cfg.channelMinTouches,
+    cfg.channelStdAtrK,
+    cfg.channelMinDriftAtr,
+  );
+  const lastIndex = closed.length - 1;
+  const setups: Setup[] = [];
+
+  for (const eq of eqs) {
+    if (eq.quality !== "clear") continue;
+    const newest = eq.members.reduce((max, member) => Math.max(max, member.index), 0);
+    const age = lastIndex - newest;
+    if (age > cfg.eqMaxAgeBars) continue;
+    const evaluated = evaluateEq(closed, eq, atrValue, tol, cfg);
+    const setup = shell(eq, atrValue, layer);
+    setup.ageBars = age;
+    setup.trueBreak = evaluated.trueBreak;
+    setup.sweepExtreme = evaluated.sweepExtreme;
+    setup.sweepTime = evaluated.sweepTime;
+    setup.signalTime = evaluated.signalTime;
+    setup.signalOhlc = evaluated.signalOhlc;
+    setup.missing = evaluated.missing;
+    setup.complete = evaluated.complete && !evaluated.trueBreak;
+
+    if (evaluated.trueBreak) {
+      setup.complete = false;
+      setups.push(setup);
+      continue;
+    }
+
+    if (setup.complete && setup.signalTime && setup.signalOhlc && setup.sweepExtreme != null) {
+      const entry = setup.signalOhlc[3];
+      const buffer = Math.max(tol * 0.15, atrValue * 0.05);
+      const stop = setup.side === "long" ? setup.sweepExtreme - buffer : setup.sweepExtreme + buffer;
+      setup.entry = entry;
+      setup.stop = stop;
+      const signalBar = closed.find((bar) => bar.time === setup.signalTime);
+      setup.targets = signalBar
+        ? buildTargets(setup.side, entry, stop, signalBar, swings, eqs, closed, tol, cfg.plannedTargetR)
+        : [];
+      setup.invalidateText =
+        setup.side === "long"
+          ? `${tfLabel(tf)}收盘跌破 ${trimPrice(setup.sweepExtreme)}`
+          : `${tfLabel(tf)}收盘升破 ${trimPrice(setup.sweepExtreme)}`;
+      if (invalidatedAfter(closed, setup.side, setup.sweepExtreme, setup.signalTime)) {
+        setup.invalidated = true;
+        setup.complete = false;
+      } else if (exhaustedAfter(closed, setup.side, entry, setup.signalTime, atrValue, cfg)) {
+        setup.exhausted = true;
+      }
+      if (channelConflicts(channel, setup.side)) setup.filtered = "channel_no_fade";
+    } else if (!evaluated.trueBreak) {
+      setup.observation = eq.price;
+      const last = closed.at(-1)?.close ?? eq.price;
+      const distance = Math.abs(last - eq.price);
+      if (distance > cfg.leaveAtr * atrValue) setup.exhausted = true;
+    }
+    setups.push(setup);
+  }
+
+  return { tf, atr: atrValue, tol, swings, eqs, setups, channel, closedCount: closed.length };
+}
+
+export { tfLabel, trimPrice };

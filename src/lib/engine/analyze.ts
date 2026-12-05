@@ -1,0 +1,494 @@
+import type { ScanConfig } from "../config";
+import { DEFAULT_CONFIG } from "../config";
+import { shanghaiToUtcMs } from "../time";
+import type {
+  Bar,
+  ChartLevels,
+  ChartMarker,
+  ColumnStatus,
+  DirectionBias,
+  Instrument,
+  LayerName,
+  PriceLine,
+  Setup,
+  Side,
+  Timeframe,
+} from "../types";
+import { applyBias, computeBias, referenceBias } from "./bias";
+import { tfLabel, trimPrice } from "../format";
+import { channelConflicts, scanTimeframe, type FrameResult } from "./structure";
+
+export interface AnalyzeInput {
+  instrument: Instrument;
+  contract: string;
+  barsByTf: Partial<Record<Timeframe, Bar[]>>;
+  nowMs: number;
+  cfg?: ScanConfig;
+  /** Timeframes that were requested but failed. */
+  missingTfs?: Timeframe[];
+}
+
+export interface AnalyzeResult {
+  column: ColumnStatus;
+  summary: string;
+  invalidate: string;
+  nextAction: string;
+  side: Side | null;
+  sideLabel: string;
+  layer: string;
+  bias: DirectionBias;
+  reference: DirectionBias;
+  biasLabel: string;
+  biasNote: string;
+  tags: string[];
+  levels: ChartLevels | null;
+  primary: Setup | null;
+  /** Higher is a cleaner setup. Used only to pick one name inside a related group. */
+  score: number;
+  lastLabel: string;
+  warnings: string[];
+}
+
+const WEIGHT: Record<LayerName, number> = {
+  futures_daily: 40,
+  main_1h: 30,
+  futures_60m: 30,
+  xtf: 20,
+  fast_15m: 10,
+  fast_5m: 5,
+};
+
+function prepare(bars: Bar[] | undefined, nowMs: number, hours: number): Bar[] | undefined {
+  if (!bars) return undefined;
+  const byTime = new Map<string, Bar>();
+  for (const bar of bars) {
+    if (![bar.open, bar.high, bar.low, bar.close].every(Number.isFinite)) continue;
+    const anomaly = bar.anomaly || shanghaiToUtcMs(bar.time) > nowMs + hours * 3_600_000;
+    byTime.set(bar.time, { ...bar, anomaly });
+  }
+  return [...byTime.values()].sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+}
+
+function usableClosed(bars: Bar[] | undefined): Bar[] {
+  return (bars ?? []).filter((bar) => !bar.anomaly && bar.confirm);
+}
+
+function keyPrices(frame: FrameResult | undefined): number[] {
+  if (!frame) return [];
+  const prices = frame.swings.map((swing) => swing.price);
+  for (const level of frame.eqs) {
+    if (level.quality === "clear") prices.push(level.price);
+  }
+  return prices;
+}
+
+function near(price: number, keys: number[], distance: number): boolean {
+  if (keys.length === 0) return false;
+  return keys.some((key) => Math.abs(price - key) <= distance);
+}
+
+function tradable(setup: Setup): boolean {
+  return !setup.filtered && !setup.exhausted && !setup.invalidated && !setup.trueBreak;
+}
+
+function isHard(setup: Setup): boolean {
+  return setup.complete && tradable(setup) && !setup.capColumn;
+}
+
+function rank(setup: Setup): number {
+  return WEIGHT[setup.layer] * 100 + setup.members.length * 10 - (setup.ageBars ?? 0);
+}
+
+function best(setups: Setup[]): Setup | null {
+  return setups.reduce<Setup | null>((winner, setup) => {
+    if (!winner || rank(setup) > rank(winner)) return setup;
+    return winner;
+  }, null);
+}
+
+function shortTime(time: string): string {
+  const match = time.match(/\d{4}-(\d{2})-(\d{2})(?:\s+(\d{2}:\d{2}))?/);
+  if (!match) return time;
+  return match[3] ? `${match[1]}-${match[2]} ${match[3]}` : `${match[1]}-${match[2]}`;
+}
+
+function sideWord(side: Side | null): string {
+  if (side === "long") return "多";
+  if (side === "short") return "空";
+  return "待定";
+}
+
+function layerWord(setup: Setup): string {
+  if (setup.layer === "xtf") {
+    const from = setup.structureTf ? tfLabel(setup.structureTf) : "大级别";
+    return `跨周期 ${from}→${tfLabel(setup.eqTf)}`;
+  }
+  if (setup.layer === "main_1h") return setup.eqTf === "15m" ? "主层 · 1小时 / 15分钟" : "主层 · 1小时";
+  if (setup.layer === "futures_60m") return setup.eqTf === "15m" ? "期货 · 60分钟 / 15分钟" : "期货 · 60分钟";
+  if (setup.layer === "futures_daily") return "期货 · 日线";
+  if (setup.layer === "fast_15m") return setup.eqTf === "5m" ? "快层 · 15分钟 / 5分钟" : "快层 · 15分钟";
+  return "快层 · 5分钟";
+}
+
+function biasWord(direction: DirectionBias["direction"]): string {
+  if (direction === "bull") return "多头";
+  if (direction === "bear") return "空头";
+  if (direction === "neutral") return "中性";
+  if (direction === "unknown") return "不明";
+  return "关闭";
+}
+
+function newestSwingAge(frame: FrameResult | undefined): number | null {
+  if (!frame || frame.swings.length === 0) return null;
+  const last = frame.swings.reduce((max, swing) => Math.max(max, swing.index), 0);
+  return frame.closedCount - 1 - last;
+}
+
+function levelsFor(setup: Setup | null, column: ColumnStatus): ChartLevels | null {
+  if (!setup) return null;
+  const markers: ChartMarker[] = setup.members.slice(0, 4).map((member) => ({
+    time: member.time,
+    position: setup.side === "long" ? "belowBar" : "aboveBar",
+    text: setup.side === "long" ? "等低" : "等高",
+    kind: "eq",
+  }));
+  const lines: PriceLine[] = [];
+  if (column === "HARD_SIGNAL" && setup.entry != null && setup.stop != null && !setup.invalidated) {
+    lines.push({
+      price: setup.eqPrice,
+      title: `${setup.side === "long" ? "等低" : "等高"} ${trimPrice(setup.eqPrice)}`,
+      kind: "eq",
+    });
+    lines.push({ price: setup.entry, title: `入场 ${trimPrice(setup.entry)}`, kind: "entry" });
+    lines.push({ price: setup.stop, title: `止损 ${trimPrice(setup.stop)}`, kind: "stop" });
+    for (const target of setup.targets) {
+      lines.push({
+        price: target.price,
+        title: `${target.kind === "planned" ? "计划目标" : "目标"} ${trimPrice(target.price)}`,
+        kind: "target",
+        planned: target.kind === "planned",
+      });
+    }
+    if (setup.signalTime && setup.signalTime !== setup.members.at(-1)?.time) {
+      markers.push({
+        time: setup.signalTime,
+        position: setup.side === "long" ? "belowBar" : "aboveBar",
+        text: "信号",
+        kind: "signal",
+      });
+    }
+    return { lines, markers, sourceTf: setup.eqTf };
+  }
+  lines.push({
+    price: setup.eqPrice,
+    title: `观察 ${trimPrice(setup.eqPrice)}`,
+    kind: "observation",
+  });
+  return { lines, markers, sourceTf: setup.eqTf };
+}
+
+function summaryFor(column: ColumnStatus, setup: Setup | null, singleSwing: boolean): string {
+  if (column === "NO_DATA") return "这次没有拉到可用的日线或 60 分钟 K 线";
+  if (!setup) {
+    return singleSwing ? "近端只有单个摆动，等高或等低还没成双" : "近端没有清晰的双等点";
+  }
+  const eqName = setup.side === "long" ? "等低" : "等高";
+  const members = setup.members
+    .slice(-3)
+    .map((member) => `${trimPrice(member.price)}（${shortTime(member.time)}）`)
+    .join("、");
+  if (column === "HARD_SIGNAL" && setup.signalOhlc && setup.sweepExtreme != null && setup.signalTime) {
+    const confirmed = setup.xtfConfirmed ? "，更大周期对照也对得上" : "";
+    return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}`;
+  }
+  if (setup.trueBreak && setup.sweepExtreme != null) {
+    return `${eqName} ${trimPrice(setup.eqPrice)} 被刺到 ${trimPrice(setup.sweepExtreme)}，深度更像真破位`;
+  }
+  if (setup.filtered === "channel_no_fade") return `${eqName} ${trimPrice(setup.eqPrice)} 落在通道里，这个假突破模型不反做`;
+  if (setup.filtered === "bias_counter") return `${eqName} ${trimPrice(setup.eqPrice)} 还在，但和日线方向相反，先观察`;
+  if (setup.exhausted) return `${eqName} ${trimPrice(setup.eqPrice)} 这一段已经走开，需要重标`;
+  if (setup.invalidated) return `${eqName}之后收盘已经打掉清扫极值，结构作废`;
+  if (setup.missing === "signal" && setup.sweepExtreme != null) {
+    return `${eqName} ${trimPrice(setup.eqPrice)} 已刺到 ${trimPrice(setup.sweepExtreme)}，还差收盘信号 K`;
+  }
+  if (setup.missing === "sweep") return `${eqName} ${members || trimPrice(setup.eqPrice)} 已成形，还没清扫`;
+  if (setup.capColumn) return `${eqName} ${trimPrice(setup.eqPrice)} 结构在，日线方向不够明确，先不升硬信号`;
+  return singleSwing ? "近端只有单个摆动，等高或等低还没成双" : "近端没有清晰的双等点";
+}
+
+function nextFor(column: ColumnStatus, kind: Instrument["kind"]): string {
+  if (column === "HARD_SIGNAL") {
+    return kind === "futures" ? "夜盘用 15 分钟和 5 分钟跟踪，收盘打掉清扫极值就作废" : "用更小周期跟踪，收盘打掉清扫极值就作废";
+  }
+  if (column === "CANDIDATE") return "优先等清扫和收盘信号 K，未收盘不算";
+  if (column === "WATCH") return "等结构重新坐实，或价格靠近等点";
+  if (column === "NO_DATA") return "检查行情源后再扫";
+  return "有新的双等点再看";
+}
+
+export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
+  const cfg = input.cfg ?? DEFAULT_CONFIG;
+  const hourly: Timeframe = input.instrument.kind === "okx_swap" ? "1H" : "60m";
+  const prepared: Partial<Record<Timeframe, Bar[]>> = {};
+  for (const tf of ["1d", "4H", "1H", "60m", "15m", "5m"] as Timeframe[]) {
+    const bars = prepare(input.barsByTf[tf], input.nowMs, cfg.anomalyFutureHours);
+    if (bars) prepared[tf] = bars;
+  }
+
+  const warnings = [...(input.missingTfs ?? []).map((tf) => `${tfLabel(tf)}没拉到`)];
+  const daily = prepared["1d"];
+  const reference = referenceBias(usableClosed(daily), cfg, input.contract);
+  const bias = computeBias(usableClosed(daily), cfg, input.contract);
+
+  const hourlyBars = prepared[hourly];
+  const dailyBars = prepared["1d"];
+  const dataOk = usableClosed(hourlyBars).length >= 20 || usableClosed(dailyBars).length >= 20;
+  if (!dataOk) {
+    return {
+      column: "NO_DATA",
+      summary: "这次没有拉到可用的日线或 60 分钟 K 线，不编造价格",
+      invalidate: "—",
+      nextAction: "等行情恢复后再扫",
+      side: null,
+      sideLabel: "—",
+      layer: "—",
+      bias,
+      reference,
+      biasLabel: "方向过滤关",
+      biasNote: "没有日线，方向备查也空着",
+      tags: ["no_data"],
+      levels: null,
+      primary: null,
+      score: 0,
+      lastLabel: "—",
+      warnings,
+    };
+  }
+
+  const frames = new Map<Timeframe, FrameResult>();
+  const scan = (tf: Timeframe, layer: LayerName) => {
+    const bars = prepared[tf];
+    if (!bars) return;
+    if (usableClosed(bars).length < cfg.swingLeft + cfg.swingRight + 8) return;
+    frames.set(tf, scanTimeframe(bars, cfg, tf, layer));
+  };
+  scan("1d", "futures_daily");
+  scan(hourly, input.instrument.kind === "okx_swap" ? "main_1h" : "futures_60m");
+  scan("4H", "xtf");
+  scan("15m", "fast_15m");
+  scan("5m", "fast_5m");
+
+  const hourlyFrame = frames.get(hourly);
+  const m15 = frames.get("15m");
+  let all: Setup[] = [];
+
+  for (const [tf, frame] of frames) {
+    if (tf === "4H") continue;
+    for (const setup of frame.setups) {
+      let layer = setup.layer;
+      let structureTf = setup.structureTf ?? null;
+      if (tf === "15m") {
+        const distance = (hourlyFrame?.atr ?? 0) * cfg.xtfContextNearAtrK;
+        if (near(setup.eqPrice, keyPrices(hourlyFrame), distance)) {
+          layer = input.instrument.kind === "okx_swap" ? "main_1h" : "futures_60m";
+          structureTf = hourly;
+        } else {
+          layer = "fast_15m";
+        }
+      }
+      if (tf === "5m") {
+        const distance = (m15?.atr ?? 0) * cfg.xtfContextNearAtrK;
+        if (!near(setup.eqPrice, keyPrices(m15), distance)) continue;
+        layer = "fast_15m";
+        structureTf = "15m";
+      }
+      all.push({ ...setup, layer, structureTf });
+    }
+  }
+
+  if (cfg.xtfEnabled) {
+    const pairs: { S: Timeframe; E: Timeframe }[] = [
+      { S: hourly, E: "5m" },
+      { S: "1d", E: hourly },
+    ];
+    if (input.instrument.kind === "okx_swap") pairs.push({ S: "4H", E: "15m" });
+    for (const pair of pairs) {
+      const frameS = frames.get(pair.S);
+      const frameE = frames.get(pair.E);
+      if (!frameS || !frameE) continue;
+      const distance = frameS.atr * cfg.xtfContextNearAtrK;
+      for (const setup of frameE.setups) {
+        if (!near(setup.eqPrice, keyPrices(frameS), distance)) continue;
+        if (channelConflicts(frameS.channel, setup.side)) continue;
+        const tol = Math.max(setup.tolerance, frameE.tol);
+        const native = all.find(
+          (item) =>
+            item.side === setup.side &&
+            Math.abs(item.eqPrice - setup.eqPrice) <= tol &&
+            item.layer !== "xtf",
+        );
+        if (native) {
+          native.xtfConfirmed = true;
+          continue;
+        }
+        const xtfSetup: Setup = {
+          ...setup,
+          layer: "xtf",
+          eqDiscovery: "xtf_map",
+          structureTf: pair.S,
+          eqTf: pair.E,
+          xtfConfirmed: false,
+          capColumn: cfg.xtfAllowHard ? setup.capColumn ?? null : "CANDIDATE",
+        };
+        all.push(xtfSetup);
+      }
+    }
+  }
+
+  if (bias.applied) {
+    all = all.map((setup) => {
+      if (!setup.complete && !setup.missing) return { ...setup, bias: bias.direction };
+      const next = applyBias(setup, bias, cfg.biasNeutralPolicy);
+      if (!setup.complete && next.capColumn && next.filtered !== "bias_counter") {
+        return { ...setup, bias: bias.direction, capColumn: null };
+      }
+      return next;
+    });
+  } else {
+    all = all.map((setup) => ({ ...setup, bias: "off" as const }));
+  }
+
+  all.sort((a, b) => rank(b) - rank(a));
+  const kept: Setup[] = [];
+  for (const setup of all) {
+    const blocked = kept.find(
+      (item) =>
+        isHard(item) &&
+        item.side !== setup.side &&
+        WEIGHT[item.layer] > WEIGHT[setup.layer] &&
+        (setup.complete || setup.missing),
+    );
+    if (blocked && (setup.layer === "fast_15m" || setup.layer === "fast_5m" || setup.layer === "xtf" || setup.layer === "futures_60m" || setup.layer === "main_1h")) {
+      if (WEIGHT[blocked.layer] > WEIGHT[setup.layer]) continue;
+    }
+    if (
+      setup.complete &&
+      (setup.layer === "fast_15m" || setup.layer === "fast_5m" || setup.layer === "xtf") &&
+      hourlyFrame &&
+      channelConflicts(hourlyFrame.channel, setup.side)
+    ) {
+      continue;
+    }
+    kept.push(setup);
+  }
+
+  const hard = kept.filter(isHard);
+  const capped = kept.filter((setup) => setup.complete && tradable(setup) && setup.capColumn);
+  const counter = kept.filter((setup) => setup.filtered === "bias_counter" && !setup.trueBreak);
+  const candidates = kept.filter(
+    (setup) =>
+      !setup.complete &&
+      !setup.trueBreak &&
+      !setup.exhausted &&
+      !setup.invalidated &&
+      !setup.filtered &&
+      (setup.missing === "sweep" || setup.missing === "signal"),
+  );
+  const breaks = kept.filter((setup) => setup.trueBreak);
+  const faded = kept.filter((setup) => setup.exhausted || setup.invalidated || setup.filtered === "channel_no_fade");
+
+  let column: ColumnStatus = "NO_STRUCTURE";
+  let primary: Setup | null = null;
+  if (hard.length > 0) {
+    column = "HARD_SIGNAL";
+    primary = best(hard);
+  } else if (capped.length > 0) {
+    column = capped.some((setup) => setup.capColumn === "CANDIDATE") ? "CANDIDATE" : "WATCH";
+    primary = best(capped.filter((setup) => setup.capColumn === column).concat(column === "CANDIDATE" ? [] : capped));
+    if (column === "CANDIDATE") primary = best(capped.filter((setup) => setup.capColumn === "CANDIDATE"));
+  } else if (counter.length > 0) {
+    column = "WATCH";
+    primary = best(counter);
+  } else if (candidates.length > 0) {
+    const nearEnough = candidates.filter((setup) => {
+      if (setup.missing !== "sweep") return true;
+      const last = usableClosed(prepared[setup.eqTf]).at(-1)?.close;
+      if (last == null || setup.atr <= 0) return true;
+      return Math.abs(last - setup.eqPrice) <= cfg.candidateMaxAtr * setup.atr;
+    });
+    if (nearEnough.length > 0) {
+      column = "CANDIDATE";
+      primary = best(nearEnough);
+    } else {
+      column = "WATCH";
+      primary = best(candidates);
+    }
+  } else if (faded.length > 0) {
+    column = "WATCH";
+    primary = best(faded);
+  } else if (breaks.length > 0) {
+    column = "NO_STRUCTURE";
+    primary = best(breaks);
+  } else {
+    const swingFrame = hourlyFrame ?? frames.get("1d");
+    const age = newestSwingAge(swingFrame);
+    if (age != null && age <= cfg.eqMaxAgeBars) {
+      column = "WATCH";
+      primary = null;
+    }
+  }
+
+  const singleSwing = column === "WATCH" && !primary;
+  const lastBar = [...(hourlyBars ?? dailyBars ?? [])].filter((bar) => !bar.anomaly).at(-1);
+  const lastLabel = lastBar
+    ? `${trimPrice(lastBar.close)} · ${shortTime(lastBar.time)}${lastBar.confirm ? "" : " · 未收盘"}`
+    : "—";
+
+  const tags: string[] = [];
+  if (!cfg.biasFilterEnabled) tags.push("方向过滤关");
+  if (primary?.xtfConfirmed) tags.push("跨周期对照");
+  if (primary?.eqDiscovery === "xtf_map") tags.push("跨周期等点");
+  if (primary?.filtered === "bias_counter") tags.push("方向相反");
+  if (input.instrument.priority === "conditional") tags.push("有条件");
+  if (input.instrument.priority === "user_override") tags.push("黄总要求扫");
+
+  const biasLabel = cfg.biasFilterEnabled ? `方向过滤 · ${biasWord(bias.direction)}` : "方向过滤关";
+  let biasNote = "方向过滤关，不参与分栏。";
+  if (reference.direction === "unknown") {
+    biasNote += reference.reason === "insufficient_daily_bars" ? "日线根数不够，备查算不出。" : "备查算不出。";
+  } else if (reference.emaLast != null && reference.closeLast != null) {
+    biasNote += `备查 EMA${cfg.emaPeriod} ${trimPrice(reference.emaLast)}，收盘 ${trimPrice(reference.closeLast)}，判定 ${biasWord(reference.direction)}（${reference.mode}，截至 ${reference.asOfBar ?? "—"}）。`;
+  } else {
+    biasNote += "没有足够日线做备查。";
+  }
+  if (cfg.biasFilterEnabled) {
+    biasNote = `方向过滤开，当前 ${biasWord(bias.direction)}。`;
+    if (bias.reason) biasNote += bias.reason;
+  }
+
+  return {
+    column,
+    summary: summaryFor(column, primary, singleSwing),
+    invalidate: primary?.invalidateText && column === "HARD_SIGNAL" ? primary.invalidateText : column === "HARD_SIGNAL" ? "—" : "还不是硬信号，没有作废位",
+    nextAction: nextFor(column, input.instrument.kind),
+    side: primary?.side ?? null,
+    sideLabel: sideWord(primary?.side ?? null),
+    layer: primary ? layerWord(primary) : "—",
+    bias,
+    reference,
+    biasLabel,
+    biasNote,
+    tags,
+    levels: levelsFor(primary, column),
+    primary,
+    score: primary ? rank(primary) : 0,
+    lastLabel,
+    warnings,
+  };
+}
+
+export function candleOf(bars: Bar[] | undefined): { time: string; open: number; high: number; low: number; close: number }[] {
+  return (bars ?? [])
+    .filter((bar) => !bar.anomaly && [bar.open, bar.high, bar.low, bar.close].every(Number.isFinite))
+    .map((bar) => ({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close }));
+}

@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #efeae2;
+  --paper: #fbf9f5;
+  --ink: #1c1916;
+  --muted: #6f675e;
+  --line: #e3dbd0;
+  --up: #9f2a1f;
+  --down: #1d6b45;
+  --cand: #8a5a12;
+  --watch: #2f5270;
+  --nodata: #8a6232;
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-cand: var(--cand);
+  --color-watch: var(--watch);
+  --color-nodata: var(--nodata);
+  --font-sans: var(--font-sans);
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: #e7d7c3;
+}

@@ -1,0 +1,226 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { trimPrice } from "@/lib/format";
+import { shanghaiToUtcMs } from "@/lib/time";
+import type { Candle, ChartLevels, PriceLine } from "@/lib/types";
+import type { IChartApi, ISeriesApi, SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
+
+type Tf = "1d" | "60m" | "15m" | "5m";
+
+const LINE_COLOR: Record<PriceLine["kind"], string> = {
+  eq: "#8a5a12",
+  entry: "#1c1916",
+  observation: "#2f5270",
+  stop: "#9f2a1f",
+  target: "#1d6b45",
+};
+
+function chartTime(candle: Candle, tf: Tf): Time {
+  if (tf === "1d" || candle.time.length === 10) {
+    const [year, month, day] = candle.time.slice(0, 10).split("-").map(Number);
+    return { year, month, day };
+  }
+  return Math.floor(shanghaiToUtcMs(candle.time) / 1000) as UTCTimestamp;
+}
+
+function candleMs(candle: Candle): number {
+  return shanghaiToUtcMs(candle.time.length === 10 ? `${candle.time.slice(0, 10)} 00:00:00` : candle.time);
+}
+
+function snap(candles: Candle[], time: string, tf: Tf): Time | null {
+  const target = shanghaiToUtcMs(time.length === 10 ? `${time} 00:00:00` : time);
+  let best: Candle | null = null;
+  let bestDist = Infinity;
+  for (const candle of candles) {
+    const dist = Math.abs(candleMs(candle) - target);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = candle;
+    }
+  }
+  const limit = tf === "1d" ? 36 * 3_600_000 : tf === "60m" ? 90 * 60_000 : tf === "15m" ? 30 * 60_000 : 12 * 60_000;
+  if (!best || bestDist > limit) return null;
+  return chartTime(best, tf);
+}
+
+function axisTitle(line: PriceLine): string {
+  if (line.kind === "entry") return "入场";
+  if (line.kind === "stop") return "止损";
+  if (line.kind === "observation") return "观察";
+  if (line.kind === "target") return line.planned ? "计划" : "目标";
+  return line.title.startsWith("等高") ? "等高" : "等低";
+}
+
+function wall(time: Time): string {
+  if (typeof time === "number") {
+    return new Intl.DateTimeFormat("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(time * 1000);
+  }
+  if (typeof time === "string") return time.slice(5);
+  return `${String(time.month).padStart(2, "0")}-${String(time.day).padStart(2, "0")}`;
+}
+
+export function ChartDesk({
+  candles,
+  levels,
+  initialTf,
+  timeframes,
+  fetchedAt,
+  sourceNote,
+}: {
+  candles: Record<Tf, Candle[]>;
+  levels: ChartLevels | null;
+  initialTf: Tf;
+  timeframes: { id: Tf; label: string }[];
+  fetchedAt: string;
+  sourceNote: string;
+}) {
+  const [tf, setTf] = useState<Tf>(initialTf);
+  const active = useMemo(() => candles[tf] ?? [], [candles, tf]);
+  const host = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = host.current;
+    if (!el || active.length === 0) return;
+    let chart: IChartApi | null = null;
+    let disposed = false;
+    (async () => {
+      const lc = await import("lightweight-charts");
+      if (disposed || !host.current) return;
+      const created = lc.createChart(host.current, {
+        autoSize: true,
+        layout: {
+          background: { type: lc.ColorType.Solid, color: "#fbf9f5" },
+          textColor: "#6f675e",
+          fontFamily: '"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif',
+          fontSize: 12,
+          attributionLogo: false,
+        },
+        grid: {
+          vertLines: { color: "#f0e9df" },
+          horzLines: { color: "#f0e9df" },
+        },
+        rightPriceScale: { borderColor: "#e3dbd0", minimumWidth: 108 },
+        timeScale: { borderColor: "#e3dbd0", timeVisible: tf !== "1d", secondsVisible: false },
+        crosshair: { mode: lc.CrosshairMode.Normal },
+        localization: {
+          priceFormatter: (price: number) => trimPrice(price),
+          timeFormatter: (time: Time) => wall(time),
+        },
+      });
+      if (disposed) {
+        created.remove();
+        return;
+      }
+      chart = created;
+      const series = chart.addSeries(lc.CandlestickSeries, {
+        upColor: "#9f2a1f",
+        downColor: "#1d6b45",
+        borderUpColor: "#9f2a1f",
+        borderDownColor: "#1d6b45",
+        wickUpColor: "#9f2a1f",
+        wickDownColor: "#1d6b45",
+        priceLineVisible: false,
+        lastValueVisible: true,
+      }) as ISeriesApi<"Candlestick">;
+      const seen = new Set<string>();
+      const data = [];
+      for (const candle of active) {
+        const time = chartTime(candle, tf);
+        const key = typeof time === "object" ? `${time.year}-${time.month}-${time.day}` : String(time);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        data.push({ time, open: candle.open, high: candle.high, low: candle.low, close: candle.close });
+      }
+      series.setData(data);
+      for (const line of levels?.lines ?? []) {
+        series.createPriceLine({
+          price: line.price,
+          color: LINE_COLOR[line.kind],
+          lineWidth: line.kind === "entry" || line.kind === "stop" ? 2 : 1,
+          lineStyle: line.kind === "stop" || line.kind === "observation" || line.planned ? lc.LineStyle.Dashed : lc.LineStyle.Solid,
+          axisLabelVisible: true,
+          title: axisTitle(line),
+        });
+      }
+      const markers: SeriesMarker<Time>[] = [];
+      const used = new Set<string>();
+      for (const marker of levels?.markers ?? []) {
+        const time = snap(active, marker.time, tf);
+        if (!time) continue;
+        const key = typeof time === "object" ? `${time.year}-${time.month}-${time.day}` : String(time);
+        if (used.has(key)) continue;
+        used.add(key);
+        markers.push({
+          time,
+          position: marker.position,
+          shape: marker.kind === "signal" ? (marker.position === "belowBar" ? "arrowUp" : "arrowDown") : "circle",
+          color: marker.kind === "signal" ? "#1c1916" : "#8a5a12",
+          text: marker.text,
+        });
+      }
+      markers.sort((a, b) => {
+        const left = typeof a.time === "number" ? a.time : 0;
+        const right = typeof b.time === "number" ? b.time : 0;
+        return left - right;
+      });
+      lc.createSeriesMarkers(series, markers);
+      const windowSize = tf === "1d" ? 90 : tf === "60m" ? 120 : 180;
+      if (data.length > windowSize) {
+        chart.timeScale().setVisibleLogicalRange({ from: data.length - windowSize, to: data.length + 1 });
+      } else {
+        chart.timeScale().fitContent();
+      }
+    })();
+    return () => {
+      disposed = true;
+      chart?.remove();
+    };
+  }, [active, levels, tf]);
+
+  return (
+    <section className="min-w-0">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1" role="tablist" aria-label="周期">
+          {timeframes.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={item.id === tf}
+              onClick={() => setTf(item.id)}
+              className={`rounded-full px-3 py-1 text-sm ${item.id === tf ? "bg-ink text-paper" : "text-muted hover:text-ink"}`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-muted">K 线拉取 {fetchedAt}</p>
+      </div>
+      {active.length === 0 ? (
+        <div className="flex h-[420px] items-center justify-center rounded-xl border border-dashed border-line bg-paper px-6 text-center text-sm text-muted lg:h-[620px]">
+          这个周期没有拉到 K 线。这里不补价格。
+        </div>
+      ) : (
+        <div ref={host} className="h-[420px] w-full rounded-xl border border-line bg-paper lg:h-[620px]" />
+      )}
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted">
+        {(levels?.lines ?? []).map((line) => (
+          <span key={`${line.kind}-${line.price}`} className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-2 w-2 rounded-full" style={{ background: LINE_COLOR[line.kind] }} />
+            {line.title}
+          </span>
+        ))}
+        {levels == null ? <span>当前 K 线没有可标注的等点、入场或观察位。</span> : null}
+      </div>
+      <p className="mt-2 text-xs leading-5 text-muted">{sourceNote}</p>
+    </section>
+  );
+}

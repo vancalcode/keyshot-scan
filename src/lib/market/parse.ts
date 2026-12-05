@@ -1,0 +1,143 @@
+import { formatShanghai } from "../time";
+import type { Bar, Timeframe } from "../types";
+
+export interface HqQuote {
+  code: string;
+  name: string;
+  open: number;
+  high: number;
+  low: number;
+  last: number;
+  volume: number;
+  oi: number;
+  tradeDate: string;
+  empty: boolean;
+}
+
+/** First-round field map: last=6, volume=13, oi=14, trade date=17. */
+export function parseSinaHq(text: string): HqQuote[] {
+  const quotes: HqQuote[] = [];
+  const hqRe = /hq_str_nf_([A-Za-z0-9]+)="([^"]*)"/g;
+  for (const match of text.matchAll(hqRe)) {
+    const code = match[1].toUpperCase();
+    const payload = match[2];
+    if (!payload) {
+      quotes.push({ code, name: "", open: 0, high: 0, low: 0, last: 0, volume: 0, oi: 0, tradeDate: "", empty: true });
+      continue;
+    }
+    const fields = payload.split(",");
+    quotes.push({
+      code,
+      name: fields[0] ?? "",
+      open: Number(fields[2] ?? 0),
+      high: Number(fields[3] ?? 0),
+      low: Number(fields[4] ?? 0),
+      last: Number(fields[6] ?? 0),
+      volume: Number(fields[13] ?? 0),
+      oi: Number(fields[14] ?? 0),
+      tradeDate: fields[17] ?? "",
+      empty: false,
+    });
+  }
+  return quotes;
+}
+
+export function pickMain(quotes: HqQuote[]): HqQuote | null {
+  const live = quotes.filter((quote) => !quote.empty && (quote.volume > 0 || quote.oi > 0 || quote.last > 0));
+  if (live.length === 0) return null;
+  return live.slice().sort((a, b) => b.volume - a.volume || b.oi - a.oi)[0] ?? null;
+}
+
+interface SinaK {
+  d?: string;
+  o?: string;
+  h?: string;
+  l?: string;
+  c?: string;
+  v?: string;
+  p?: string;
+}
+
+export function parseSinaJsonp(text: string): SinaK[] {
+  const stripped = text.replace(/\/\*<script[\s\S]*?<\/script>\*\//g, "");
+  const start = stripped.indexOf("(");
+  const end = stripped.lastIndexOf(")");
+  if (start < 0 || end <= start) return [];
+  const body = stripped.slice(start + 1, end).trim();
+  if (!body || body === "null") return [];
+  const parsed = JSON.parse(body) as unknown;
+  return Array.isArray(parsed) ? (parsed as SinaK[]) : [];
+}
+
+export function sinaToBars(rows: SinaK[], contract: string, timeframe: Timeframe): Bar[] {
+  const bars: Bar[] = [];
+  for (const row of rows) {
+    if (!row.d) continue;
+    const open = Number(row.o);
+    const high = Number(row.h);
+    const low = Number(row.l);
+    const close = Number(row.c);
+    if (![open, high, low, close].every(Number.isFinite)) continue;
+    bars.push({
+      contract,
+      timeframe,
+      time: row.d,
+      open,
+      high,
+      low,
+      close,
+      volume: Number(row.v ?? 0) || 0,
+      oi: row.p != null ? Number(row.p) : undefined,
+      confirm: true,
+      source: "sina",
+    });
+  }
+  return bars.sort((a, b) => (a.time < b.time ? -1 : 1));
+}
+
+interface OkxEnvelope {
+  code?: string;
+  data?: string[][];
+}
+
+export function parseOkxCandles(body: string, contract: string, timeframe: Timeframe): Bar[] {
+  const parsed = JSON.parse(body) as OkxEnvelope;
+  if (parsed.code !== "0" || !Array.isArray(parsed.data)) {
+    throw new Error(`OKX 行情没有返回 ${contract} ${timeframe}`);
+  }
+  const bars: Bar[] = [];
+  for (const row of parsed.data) {
+    const ms = Number(row[0]);
+    const open = Number(row[1]);
+    const high = Number(row[2]);
+    const low = Number(row[3]);
+    const close = Number(row[4]);
+    if (![ms, open, high, low, close].every(Number.isFinite)) continue;
+    const stamp = formatShanghai(new Date(ms));
+    bars.push({
+      contract,
+      timeframe,
+      time: timeframe === "1d" ? stamp.slice(0, 10) : stamp,
+      open,
+      high,
+      low,
+      close,
+      volume: Number(row[5] ?? 0) || 0,
+      confirm: row[8] === "1",
+      source: "okx",
+    });
+  }
+  return bars.sort((a, b) => (a.time < b.time ? -1 : 1));
+}
+
+export function monthCodes(year: number, month: number, ahead: number, style: "yymm" | "ymm"): string[] {
+  const codes: string[] = [];
+  for (let i = 0; i <= ahead; i++) {
+    const index = year * 12 + (month - 1) + i;
+    const y = Math.floor(index / 12);
+    const m = (index % 12) + 1;
+    const mm = String(m).padStart(2, "0");
+    codes.push(style === "yymm" ? `${String(y).slice(-2)}${mm}` : `${String(y).slice(-1)}${mm}`);
+  }
+  return codes;
+}
