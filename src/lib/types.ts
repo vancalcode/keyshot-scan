@@ -7,6 +7,9 @@ export type ColumnStatus =
   | "NO_STRUCTURE"
   | "NO_DATA";
 
+/** How a hard signal ended, for the review journal. */
+export type SignalOutcome = "stopped" | "invalidated" | "target" | "broken" | "demoted";
+
 export type Side = "long" | "short";
 export type EqualSide = "high" | "low";
 export type Timeframe = "1d" | "4H" | "1H" | "60m" | "15m" | "5m";
@@ -209,6 +212,10 @@ export interface WorkbenchRow {
   quoteAtMs?: number;
   /** Stable id of the hard signal on this row, when there is one. */
   signalKey?: string;
+  /** Engine rank of the primary setup; higher sits higher in the board. */
+  score?: number;
+  /** Why a hard signal left the hard column, when it did. */
+  outcome?: SignalOutcome;
   marketGroup?: MarketGroup;
   board?: AShareBoard;
   tags: string[];

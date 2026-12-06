@@ -223,3 +223,12 @@
 - 修复：`invalidationReason()` 同时检查「收盘越过清扫极值」和「盘中触及止损」；止损命中标记 `Setup.stopHit`，summary 写「已经打到止损 …，信号作废」，分栏降到待观察/暂无格局。
 - 回归：SS2701 信号后最低 13770 > 止损 13737，仍是硬信号；新增单测（止损盘中打穿、收盘仍在极值内 → invalidated + stopHit）。
 - 另：日线不再保留拆段后的单成员 era（日线只做 ≥2 触点的等点），避免一个远处的日线单点靠日线 ATR 混进候选。
+
+### 8.8 信号打分、复盘日志与结束通知（2026-12-07）
+
+- **打分**：`analysis.score`（= 层级权重×100 + 等点触点×10 − 新旧）落到 `WorkbenchRow.score`；看板、tick 合并、客户端 `mergeRows` 三处排序都在「同栏内分数降序」，卡片显示「分 N」。
+- **信号日志**：`TickStore` 增加 `ks:journal`（hash，field=signalKey）。tick 每轮：新硬信号写 `status=active` 记录（含进场/止损/目标/信号 K/分数/开仓时间）；仍在硬信号则刷新 `lastSeenAtMs`；上一轮还在硬信号、这一轮掉出硬信号列的，写 `status=closed` + `outcome`（stopped/invalidated/target/broken/demoted）+ 结束时间 + 当前 summary 作为说明。
+- **结束识别**：`WorkbenchRow.outcome` 由 `analysisToRow` 从 primary 推断——`invalidated && stopHit → stopped`、`invalidated → invalidated`、`targetRealized → target`、`trueBreak → broken`、其余非硬 → `demoted`。
+- **结束通知**：tick 对每个刚结束的信号调 `sendSignalClosedMail`，一封邮件汇总本轮结束的信号及结局（打到止损/收盘作废/到达目标/真破位/降级）。
+- **复盘页**：`GET /api/journal` + `/journal` 页面，分「进行中」「已结束」两张表。信号日志只在后台 tick 写（符合文档 10.2「仅服务端扫描写库」）。
+- 测试：新增「开仓→结束」生命周期用例；`npm test` 82/82。

@@ -14,6 +14,7 @@ import type {
   ColumnStatus,
   Instrument,
   MarketGroup,
+  SignalOutcome,
   SignalSnapshot,
   WorkbenchRow,
 } from "../types";
@@ -82,6 +83,21 @@ export function analysisToRow(
   sourceNote: string,
 ): WorkbenchRow {
   const signal = signalSnapshotOf(instrument, contract, analysis);
+  const primary = analysis.primary;
+  const outcome: SignalOutcome | undefined =
+    analysis.column === "HARD_SIGNAL"
+      ? undefined
+      : primary?.invalidated && primary.stopHit
+        ? "stopped"
+        : primary?.invalidated
+          ? "invalidated"
+          : primary?.targetRealized
+            ? "target"
+            : primary?.trueBreak
+              ? "broken"
+              : primary
+                ? "demoted"
+                : undefined;
   return {
     id: instrument.id,
     symbol: instrument.name,
@@ -96,6 +112,8 @@ export function analysisToRow(
     nextAction: analysis.nextAction,
     lastLabel: analysis.lastLabel,
     signalKey: signal?.key,
+    score: analysis.score,
+    outcome,
     marketGroup: marketGroupOf(instrument),
     board: instrument.board,
     tags: [
@@ -334,6 +352,8 @@ export function materializeInstrument(input: MaterializeInput): { row: Workbench
     row.lastLabel = "—";
     row.quoteAtMs = undefined;
     row.signalKey = undefined;
+    row.score = undefined;
+    row.outcome = undefined;
     row.nextAction = "等报价恢复后再扫";
     row.invalidate = "—";
     row.tags = [...row.tags, "无实时报价"];
@@ -386,6 +406,7 @@ function downgradeTech(items: { row: WorkbenchRow; score: number }[]): void {
     extra.row.tags = [...extra.row.tags, "相关降权"];
     extra.row.nextAction = "等领头的那只走完，或自己走出独立结构";
     extra.row.signalKey = undefined;
+    extra.row.outcome = "demoted";
   }
 }
 
@@ -550,7 +571,10 @@ export async function runScanDetailed(
   }
   const order = new Map(pool.map((item, index) => [item.id, index]));
   items.sort(
-    (a, b) => COLUMN_RANK[a.row.column] - COLUMN_RANK[b.row.column] || (order.get(a.row.id) ?? 0) - (order.get(b.row.id) ?? 0),
+    (a, b) =>
+      COLUMN_RANK[a.row.column] - COLUMN_RANK[b.row.column] ||
+      (b.score - a.score) ||
+      (order.get(a.row.id) ?? 0) - (order.get(b.row.id) ?? 0),
   );
   return {
     board: {

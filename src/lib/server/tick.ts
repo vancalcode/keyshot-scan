@@ -6,11 +6,12 @@ import { snapshotRow } from "../snapshot";
 import { formatShanghai } from "../time";
 import type { BoardSnapshot, ColumnStatus, Instrument, WorkbenchRow } from "../types";
 import { emptyWatchlistPatch, mergeWatchlist } from "../watchlist-edit";
-import { mailMaxPerDay, sendSignalMail, type MailResult } from "./mail";
-import type { TickRecord, TickStore } from "./store";
+import { mailMaxPerDay, sendSignalClosedMail, sendSignalMail, type MailResult } from "./mail";
+import type { SignalRecord, TickRecord, TickStore } from "./store";
 
 export type Scanner = (ids: string[], universe: Instrument[], deadlineMs: number) => Promise<ScanPayload>;
 export type Mailer = (pages: InstrumentPageData[], now: Date) => Promise<MailResult>;
+export type ClosedMailer = (records: SignalRecord[], now: Date) => Promise<MailResult>;
 
 export interface TickInput {
   now: Date;
@@ -18,6 +19,7 @@ export interface TickInput {
   /** Injectable for tests; defaults to the real scan. */
   scan?: Scanner;
   mailer?: Mailer;
+  closedMailer?: ClosedMailer;
   groupDeadlineMs?: number;
   /** Stop starting new groups after this, so the function returns before its limit. */
   totalBudgetMs?: number;
@@ -40,6 +42,7 @@ export async function runTick({
   store,
   scan,
   mailer = sendSignalMail,
+  closedMailer = sendSignalClosedMail,
   groupDeadlineMs = 45_000,
   totalBudgetMs = 240_000,
 }: TickInput): Promise<TickRecord> {
@@ -61,6 +64,7 @@ export async function runTick({
       hard: 0,
       newSignals: 0,
       mailed: 0,
+      closed: 0,
       errors: [],
       partial: false,
       durationMs: Date.now() - startedAt,
@@ -115,7 +119,9 @@ export async function runTick({
     // the board keeps its 12-05 snapshot row instead of vanishing.
     const rows = universe
       .map((item) => rowMap.get(item.id) ?? snapshotRow(item.id) ?? placeholderRow(item))
-      .sort((a, b) => rank[a.column] - rank[b.column] || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+      .sort(
+        (a, b) => rank[a.column] - rank[b.column] || (b.score ?? 0) - (a.score ?? 0) || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
+      );
     const board: BoardSnapshot = {
       origin: "live",
       scannedAt: formatShanghai(now, false),
@@ -149,6 +155,67 @@ export async function runTick({
       }
     }
 
+    // Signal journal: open, refresh, and close hard signals so the outcomes can
+    // be reviewed later. A signal that left the hard column this tick is closed
+    // with its reason, and the user is e-mailed.
+    const atLabel = formatShanghai(now, false);
+    const journal = await store.getJournal().catch(() => []);
+    const activeMap = new Map(journal.filter((item) => item.status === "active").map((item) => [item.key, item]));
+    const currentKeys = new Set<string>();
+    const closed: SignalRecord[] = [];
+
+    for (const row of rows) {
+      if (row.column !== "HARD_SIGNAL" || !row.signalKey) continue;
+      const key = row.signalKey;
+      currentKeys.add(key);
+      const existing = activeMap.get(key);
+      if (existing) {
+        await store.upsertJournal({ ...existing, lastSeenAtMs: now.getTime(), score: row.score ?? existing.score }).catch(() => {});
+        continue;
+      }
+      const page = pages.get(row.id);
+      const sig = page?.live.signal;
+      if (!sig || sig.key !== key) continue;
+      const record: SignalRecord = {
+        key,
+        id: row.id,
+        symbol: row.symbol,
+        contract: row.contract,
+        side: sig.side,
+        layer: row.layer,
+        entry: sig.entry,
+        stop: sig.stop,
+        targets: sig.targets.map((target) => ({ price: target.price, label: target.label })),
+        signalTime: sig.signalTime,
+        openedAt: atLabel,
+        openedAtMs: now.getTime(),
+        lastSeenAtMs: now.getTime(),
+        score: row.score ?? 0,
+        status: "active",
+      };
+      await store.upsertJournal(record).catch(() => {});
+    }
+
+    for (const [key, record] of activeMap) {
+      if (currentKeys.has(key)) continue;
+      const row = rowMap.get(record.id);
+      const closedRecord: SignalRecord = {
+        ...record,
+        status: "closed",
+        outcome: row?.outcome ?? "demoted",
+        closedAt: atLabel,
+        closedAtMs: now.getTime(),
+        note: row?.summary,
+      };
+      await store.upsertJournal(closedRecord).catch(() => {});
+      closed.push(closedRecord);
+    }
+
+    if (closed.length > 0) {
+      const result = await closedMailer(closed, now).catch((error) => ({ ok: false, error: errorText(error, "邮件发送失败") }));
+      if (!result.ok) errors.push(`信号结束邮件没发出去：${result.error ?? "未知原因"}`);
+    }
+
     if (pages.size > 0) await store.putPages(pages).catch(() => {});
     await store.setBoard(board).catch(() => {});
 
@@ -159,6 +226,7 @@ export async function runTick({
       hard: rows.filter((row) => row.column === "HARD_SIGNAL").length,
       newSignals: fresh.length,
       mailed,
+      closed: closed.length,
       errors,
       partial,
       durationMs: Date.now() - startedAt,

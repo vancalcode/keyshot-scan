@@ -121,3 +121,34 @@ describe("background tick", () => {
     expect(scan).not.toHaveBeenCalled();
   });
 });
+
+describe("signal journal", () => {
+  it("opens a hard signal and closes it with the right outcome", async () => {
+    const store = createMemoryStore();
+    const { row, page } = ssMaterialized();
+    const scan = async () => payloadOf(page, row);
+
+    await runTick({ now: MONDAY_MORNING, store, scan, mailer: async () => ({ ok: true }) });
+    let journal = await store.getJournal();
+    expect(journal.filter((item) => item.status === "active")).toHaveLength(1);
+    expect(journal[0].entry).toBe(13790);
+    expect(journal[0].score).toBe(row.score);
+    expect(row.score).toBeGreaterThan(0);
+
+    const demotedRow = { ...row, column: "WATCH" as const, signalKey: undefined, outcome: "stopped" as const };
+    const closedMailer = vi.fn(async () => ({ ok: true }));
+    await runTick({
+      now: MONDAY_MORNING,
+      store,
+      scan: async () => ({ board: { ...payloadOf(page, row).board, rows: [demotedRow] }, pages: new Map() }),
+      mailer: async () => ({ ok: true }),
+      closedMailer,
+    });
+
+    journal = await store.getJournal();
+    const closed = journal.filter((item) => item.status === "closed");
+    expect(closed).toHaveLength(1);
+    expect(closed[0].outcome).toBe("stopped");
+    expect(closedMailer).toHaveBeenCalledTimes(1);
+  });
+});

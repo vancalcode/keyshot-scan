@@ -1,7 +1,9 @@
 import nodemailer, { type Transporter } from "nodemailer";
 import { trimPrice } from "../format";
 import type { InstrumentPageData } from "../market/present";
+import type { SignalOutcome } from "../types";
 import { formatShanghai } from "../time";
+import type { SignalRecord } from "./store";
 
 export interface MailResult {
   ok: boolean;
@@ -158,10 +160,73 @@ function recipients(): { from: string; to: string } {
   };
 }
 
-export async function sendSignalMail(pages: InstrumentPageData[], now = new Date()): Promise<MailResult> {
-  if (pages.length === 0) return { ok: true };
+export async function sendSignalMail(pages: InstrumentPageData[], now = new Date()): Promise<MailResult> {  if (pages.length === 0) return { ok: true };
   if (!mailConfigured()) return { ok: false, error: "没有配置 SMTP_USER / SMTP_PASS" };
   const content = buildSignalMail(pages, now);
+  try {
+    const info = await getTransport().sendMail({ ...recipients(), subject: content.subject, text: content.text, html: content.html });
+    return { ok: true, messageId: info.messageId };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "邮件发送失败" };
+  }
+}
+
+const OUTCOME_LABEL: Record<SignalOutcome, string> = {
+  stopped: "打到止损",
+  invalidated: "收盘作废",
+  target: "到达目标",
+  broken: "真破位",
+  demoted: "降级",
+};
+
+export function buildSignalClosedMail(records: SignalRecord[], now: Date): MailContent {
+  const first = records[0];
+  const subject =
+    records.length === 1
+      ? `[Keyshot] 信号结束 · ${first.symbol} ${first.side} · ${OUTCOME_LABEL[first.outcome ?? "demoted"]}`
+      : `[Keyshot] 信号结束 ${records.length} 条 · ${formatShanghai(now, false).slice(5)}`;
+  const textLines = [`流动性扫描台 · 信号结束（${formatShanghai(now, false)} 上海）`, ""];
+  const htmlBlocks = [`<p style="margin:0 0 12px;color:#666;font-size:12px">信号结束 · ${esc(formatShanghai(now, false))}（上海）</p>`];
+  records.forEach((record, index) => {
+    const lines: { label: string; value: string }[] = [];
+    lines.push({ label: "合约", value: `${record.contract} · ${record.side}` });
+    if (record.entry != null) lines.push({ label: "入场", value: price(record.entry) });
+    if (record.stop != null) lines.push({ label: "止损", value: price(record.stop) });
+    if (record.targets.length > 0) lines.push({ label: "目标", value: record.targets.map((target) => price(target.price)).join(" · ") });
+    lines.push({ label: "开仓", value: record.openedAt });
+    lines.push({ label: "结束", value: record.closedAt ?? "—" });
+    lines.push({ label: "结果", value: OUTCOME_LABEL[record.outcome ?? "demoted"] });
+    if (record.note) lines.push({ label: "说明", value: record.note });
+    const heading = `${index + 1}) ${record.symbol} ${record.side} · ${OUTCOME_LABEL[record.outcome ?? "demoted"]}`;
+    textLines.push(heading);
+    for (const line of lines) textLines.push(`   ${line.label}：${line.value}`);
+    textLines.push("");
+    const rows = lines
+      .map(
+        (line) =>
+          `<tr><td style="padding:2px 10px 2px 0;color:#777;vertical-align:top">${esc(line.label)}</td><td style="padding:2px 0">${esc(line.value)}</td></tr>`,
+      )
+      .join("");
+    htmlBlocks.push(
+      `<div style="margin:0 0 12px;padding:12px 14px;border:1px solid #e6e0d6;border-radius:8px">` +
+        `<p style="margin:0 0 6px;font-size:14px;font-weight:600">${esc(heading)}</p>` +
+        `<table style="border-collapse:collapse;font-size:12px;line-height:18px">${rows}</table>` +
+        `</div>`,
+    );
+  });
+  textLines.push("个人研究记录，不是下单指令；价格以你的交易终端为准。");
+  htmlBlocks.push(`<p style="margin:0;color:#777;font-size:11px">个人研究记录，不是下单指令；价格以你的交易终端为准。</p>`);
+  return {
+    subject,
+    text: textLines.join("\n"),
+    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#1b1815">${htmlBlocks.join("")}</div>`,
+  };
+}
+
+export async function sendSignalClosedMail(records: SignalRecord[], now = new Date()): Promise<MailResult> {
+  if (records.length === 0) return { ok: true };
+  if (!mailConfigured()) return { ok: false, error: "没有配置 SMTP_USER / SMTP_PASS" };
+  const content = buildSignalClosedMail(records, now);
   try {
     const info = await getTransport().sendMail({ ...recipients(), subject: content.subject, text: content.text, html: content.html });
     return { ok: true, messageId: info.messageId };

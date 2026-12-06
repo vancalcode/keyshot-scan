@@ -1,6 +1,6 @@
 import { Redis } from "@upstash/redis";
 import type { InstrumentPageData } from "../market/present";
-import type { BoardSnapshot } from "../types";
+import type { BoardSnapshot, SignalOutcome } from "../types";
 import type { WatchlistPatch } from "../watchlist-edit";
 
 const KEYS = {
@@ -11,6 +11,7 @@ const KEYS = {
   tick: "ks:tick",
   mail: (day: string) => `ks:mail:${day}`,
   lock: (name: string) => `ks:lock:${name}`,
+  journal: "ks:journal",
 } as const;
 
 /** A signal that keeps re-appearing on the same bar should not re-send for weeks. */
@@ -19,6 +20,7 @@ const BOARD_TTL_SEC = 3 * 24 * 60 * 60;
 const PAGES_TTL_SEC = 7 * 24 * 60 * 60;
 const TICK_TTL_SEC = 3 * 24 * 60 * 60;
 const MAIL_TTL_SEC = 2 * 24 * 60 * 60;
+const JOURNAL_TTL_SEC = 180 * 24 * 60 * 60;
 
 export interface StoredBoard {
   savedAt: number;
@@ -42,11 +44,35 @@ export interface TickRecord {
   hard: number;
   newSignals: number;
   mailed: number;
+  closed: number;
   errors: string[];
   partial: boolean;
   durationMs: number;
   skipped?: string;
   store: TickStore["kind"];
+}
+
+/** One hard signal, from the moment it opened until it closed. */
+export interface SignalRecord {
+  key: string;
+  id: string;
+  symbol: string;
+  contract: string;
+  side: string;
+  layer: string;
+  entry?: number;
+  stop?: number;
+  targets: { price: number; label: string }[];
+  signalTime?: string;
+  openedAt: string;
+  openedAtMs: number;
+  lastSeenAtMs: number;
+  score: number;
+  status: "active" | "closed";
+  outcome?: SignalOutcome;
+  closedAt?: string;
+  closedAtMs?: number;
+  note?: string;
 }
 
 export interface TickStore {
@@ -64,6 +90,8 @@ export interface TickStore {
   incrMailCount(day: string): Promise<number>;
   acquireLock(name: string, ttlSec: number): Promise<boolean>;
   releaseLock(name: string): Promise<void>;
+  getJournal(): Promise<SignalRecord[]>;
+  upsertJournal(record: SignalRecord): Promise<void>;
 }
 
 /** Upstash returns parsed JSON for JSON-looking strings and strings otherwise. */
@@ -143,6 +171,19 @@ export function createUpstashStore(redis: Redis): TickStore {
     async releaseLock(name) {
       await redis.del(KEYS.lock(name));
     },
+    async getJournal() {
+      const all = await redis.hgetall(KEYS.journal);
+      const records: SignalRecord[] = [];
+      for (const value of Object.values(all ?? {})) {
+        const record = decode<SignalRecord>(value);
+        if (record) records.push(record);
+      }
+      return records.sort((a, b) => b.openedAtMs - a.openedAtMs);
+    },
+    async upsertJournal(record) {
+      await redis.hset(KEYS.journal, { [record.key]: JSON.stringify(record) });
+      await redis.expire(KEYS.journal, JOURNAL_TTL_SEC);
+    },
   };
 }
 
@@ -155,6 +196,7 @@ export function createMemoryStore(): TickStore {
   const signals = new Map<string, string>();
   const mail = new Map<string, number>();
   const locks = new Map<string, number>();
+  const journal = new Map<string, SignalRecord>();
   return {
     kind: "memory",
     async getWatchlist() {
@@ -201,6 +243,12 @@ export function createMemoryStore(): TickStore {
     },
     async releaseLock(name) {
       locks.delete(name);
+    },
+    async getJournal() {
+      return [...journal.values()].sort((a, b) => b.openedAtMs - a.openedAtMs);
+    },
+    async upsertJournal(record) {
+      journal.set(record.key, record);
     },
   };
 }

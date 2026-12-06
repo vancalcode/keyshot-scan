@@ -72,7 +72,7 @@ function mergeRows(previous: WorkbenchRow[], incoming: WorkbenchRow[], list: Ins
   const order = new Map(list.map((item, index) => [item.id, index]));
   const rank = Object.fromEntries(COLUMN_ORDER.map((column, index) => [column, index])) as Record<ColumnStatus, number>;
   const rows = [...map.values()].sort(
-    (a, b) => rank[a.column] - rank[b.column] || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
+    (a, b) => rank[a.column] - rank[b.column] || (b.score ?? 0) - (a.score ?? 0) || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
   );
   return { rows, skipped };
 }
@@ -470,6 +470,12 @@ export function Workbench({
             >
               {refreshing ? "正在更新…" : "重新扫描"}
             </button>
+            <Link
+              href="/journal"
+              className="rounded-lg border border-line px-3 py-1.5 text-[13px] text-muted transition-colors hover:bg-paper hover:text-ink"
+            >
+              信号复盘
+            </Link>
             <button
               type="button"
               onClick={restoreSnapshot}
@@ -692,7 +698,12 @@ function Card({
         className={`block py-2.5 pr-3 ${strong ? "pl-4" : "pl-3"}`}
       >
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className={`truncate font-semibold ${strong ? "text-[15px]" : "text-[14px]"}`}>{row.symbol}</h3>
+          <h3 className={`truncate font-semibold ${strong ? "text-[15px]" : "text-[14px]"}`}>
+            {row.symbol}
+            {strong && row.score != null ? (
+              <span className="ml-1.5 rounded bg-cand/10 px-1 text-[10px] font-normal text-cand">分 {row.score}</span>
+            ) : null}
+          </h3>
           {price ? (
             <span className={`num shrink-0 text-right ${strong ? "text-[15px] font-medium text-up" : "text-[13px]"}`}>
               {prefix ? <span className="mr-1 text-[10px] font-normal text-muted">{prefix}</span> : null}
