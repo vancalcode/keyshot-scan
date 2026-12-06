@@ -3,11 +3,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { chartLinesFor, chartMarkersFor, isSourceTimeframe } from "@/lib/chart-filter";
 import { tfLabel, trimPrice } from "@/lib/format";
+import { ema } from "@/lib/indicators";
 import { shanghaiToUtcMs } from "@/lib/time";
 import type { Candle, ChartLevels, PriceLine } from "@/lib/types";
 import type { IChartApi, ISeriesApi, SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
 
 type Tf = "1d" | "60m" | "15m" | "5m";
+
+/** EMA periods drawn on every timeframe. */
+const EMA_LINES: { period: 5 | 20 | 60; color: string }[] = [
+  { period: 5, color: "#c97a1f" },
+  { period: 20, color: "#2f5270" },
+  { period: 60, color: "#7b5ea7" },
+];
 
 const LINE_COLOR: Record<PriceLine["kind"], string> = {
   eq: "#8a5a12",
@@ -85,11 +93,27 @@ export function ChartDesk({
 }) {
   const [tf, setTf] = useState<Tf>(initialTf);
   const active = useMemo(() => candles[tf] ?? [], [candles, tf]);
+  const seriesData = useMemo(() => {
+    const seen = new Set<string>();
+    const rows: { time: Time; open: number; high: number; low: number; close: number }[] = [];
+    for (const candle of active) {
+      const time = chartTime(candle, tf);
+      const key = typeof time === "object" ? `${time.year}-${time.month}-${time.day}` : String(time);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push({ time, open: candle.open, high: candle.high, low: candle.low, close: candle.close });
+    }
+    return rows;
+  }, [active, tf]);
+  const emaSeries = useMemo(() => {
+    const closes = seriesData.map((row) => row.close);
+    return { 5: ema(closes, 5), 20: ema(closes, 20), 60: ema(closes, 60) };
+  }, [seriesData]);
   const host = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = host.current;
-    if (!el || active.length === 0) return;
+    if (!el || seriesData.length === 0) return;
     let chart: IChartApi | null = null;
     let disposed = false;
     (async () => {
@@ -131,16 +155,23 @@ export function ChartDesk({
         priceLineVisible: false,
         lastValueVisible: true,
       }) as ISeriesApi<"Candlestick">;
-      const seen = new Set<string>();
-      const data = [];
-      for (const candle of active) {
-        const time = chartTime(candle, tf);
-        const key = typeof time === "object" ? `${time.year}-${time.month}-${time.day}` : String(time);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        data.push({ time, open: candle.open, high: candle.high, low: candle.low, close: candle.close });
-      }
+      const data = seriesData;
       series.setData(data);
+      for (const item of EMA_LINES) {
+        const values = emaSeries[item.period];
+        const line = chart.addSeries(lc.LineSeries, {
+          color: item.color,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+        });
+        line.setData(
+          data
+            .map((row, index) => ({ time: row.time, value: values[index] }))
+            .filter((row) => Number.isFinite(row.value)),
+        );
+      }
       for (const line of chartLinesFor(levels, tf)) {
         series.createPriceLine({
           price: line.price,
@@ -188,7 +219,7 @@ export function ChartDesk({
       disposed = true;
       chart?.remove();
     };
-  }, [active, levels, tf]);
+  }, [active, seriesData, emaSeries, levels, tf]);
 
   return (
     <section className="min-w-0">
@@ -223,6 +254,19 @@ export function ChartDesk({
           这里只画等点；入场/止损/目标是 {tfLabel(levels.sourceTf)} 的结构，切到 {tfLabel(levels.sourceTf)} 看完整标注。
         </p>
       ) : null}
+      <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-muted">
+        {EMA_LINES.map((item) => {
+          const values = emaSeries[item.period];
+          const value = values.length > 0 ? values[values.length - 1] : undefined;
+          return (
+            <span key={item.period} className="inline-flex items-center gap-1.5">
+              <i className="inline-block h-3 w-3 rounded-full" style={{ background: item.color }} />
+              EMA{item.period}
+              {value != null && Number.isFinite(value) ? <span className="num">{trimPrice(value)}</span> : null}
+            </span>
+          );
+        })}
+      </div>
       <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-muted">
         {chartLinesFor(levels, tf).map((line) => (
           <span key={`${line.kind}-${line.price}`} className="inline-flex items-center gap-1.5">

@@ -179,4 +179,6 @@ A 股：默认不预置任何股票，只能在「添加标的 → A 股」里�
 
 图用 [TradingView Lightweight Charts](https://www.tradingview.com/lightweight-charts/)（Apache-2.0）。页脚有链接。这不是 TradingView 网站，也不是券商界面。
 
+图上常驻 EMA5 / EMA20 / EMA60 三条均线（橙 / 蓝 / 紫，图例带当前值），切换周期时按该周期的收盘价重算。
+
 入场 / 止损 / 目标线只在信号所在周期画；切到别的周期只画等点，避免 60 分钟的目标在日线图上看起来「画错地方」。
