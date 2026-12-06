@@ -77,6 +77,8 @@ describe("equal levels split at taken liquidity", () => {
     expect(broken).toBeTruthy();
     expect(broken?.sweepExtreme).toBe(90);
     expect(broken?.complete).toBe(false);
+    // The observation moves to the lowest low after the break, not the dead 100.
+    expect(broken?.observation).toBe(96);
   });
 
   it("does not use a swing that formed after the signal as a target", () => {

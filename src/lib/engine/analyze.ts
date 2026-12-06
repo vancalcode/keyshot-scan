@@ -182,9 +182,10 @@ function levelsFor(setup: Setup | null, column: ColumnStatus): ChartLevels | nul
     }
     return { lines, markers, sourceTf: setup.eqTf };
   }
+  const watch = setup.observation ?? setup.eqPrice;
   lines.push({
-    price: setup.eqPrice,
-    title: `观察 ${trimPrice(setup.eqPrice)}`,
+    price: watch,
+    title: `观察 ${trimPrice(watch)}`,
     kind: "observation",
   });
   return { lines, markers, sourceTf: setup.eqTf };

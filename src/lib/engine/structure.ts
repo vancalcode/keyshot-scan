@@ -357,6 +357,17 @@ function tradedThrough(bars: Bar[], fromIndex: number, side: Side, price: number
   return false;
 }
 
+/** Lowest low / highest high after a break bar; the new pool to watch. */
+function newExtremeAfter(bars: Bar[], breakTime: string | undefined, side: Side): number | undefined {
+  if (!breakTime) return undefined;
+  const index = bars.findIndex((bar) => bar.time === breakTime);
+  if (index < 0 || index + 1 >= bars.length) return undefined;
+  const after = bars.slice(index + 1);
+  return side === "long"
+    ? after.reduce((low, bar) => Math.min(low, bar.low), after[0].low)
+    : after.reduce((high, bar) => Math.max(high, bar.high), after[0].high);
+}
+
 export function scanTimeframe(
   bars: Bar[],
   cfg: ScanConfig,
@@ -414,6 +425,9 @@ export function scanTimeframe(
 
     if (evaluated.trueBreak) {
       setup.complete = false;
+      // Point at the liquidity that formed after the pool was taken, so the
+      // page watches 9100 rather than the dead 9280 level.
+      setup.observation = newExtremeAfter(closed, evaluated.sweepTime, setup.side);
       setups.push(setup);
       continue;
     }
