@@ -11,6 +11,8 @@ export interface HqQuote {
   volume: number;
   oi: number;
   tradeDate: string;
+  /** HH:mm:ss from the hq time field, when it looks like one. */
+  clock: string;
   empty: boolean;
 }
 
@@ -22,10 +24,14 @@ export function parseSinaHq(text: string): HqQuote[] {
     const code = match[1].toUpperCase();
     const payload = match[2];
     if (!payload) {
-      quotes.push({ code, name: "", open: 0, high: 0, low: 0, last: 0, volume: 0, oi: 0, tradeDate: "", empty: true });
+      quotes.push({ code, name: "", open: 0, high: 0, low: 0, last: 0, volume: 0, oi: 0, tradeDate: "", clock: "", empty: true });
       continue;
     }
     const fields = payload.split(",");
+    const rawClock = fields[1] ?? "";
+    const clock = /^\d{5,6}$/.test(rawClock)
+      ? `${rawClock.padStart(6, "0").slice(0, 2)}:${rawClock.padStart(6, "0").slice(2, 4)}:${rawClock.padStart(6, "0").slice(4, 6)}`
+      : "";
     quotes.push({
       code,
       name: fields[0] ?? "",
@@ -36,6 +42,7 @@ export function parseSinaHq(text: string): HqQuote[] {
       volume: Number(fields[13] ?? 0),
       oi: Number(fields[14] ?? 0),
       tradeDate: fields[17] ?? "",
+      clock,
       empty: false,
     });
   }

@@ -1,4 +1,6 @@
 import { DEFAULT_CONFIG, type ScanConfig } from "../config";
+import type { TickQuote } from "../quote";
+import { usCashOpen } from "../sessions";
 import { shanghaiDateParts } from "../time";
 import type { Bar, Instrument, Timeframe } from "../types";
 import { monthCodes, parseOkxCandles, parseSinaHq, parseSinaJsonp, pickMain, sinaToBars, type HqQuote } from "./parse";
@@ -34,6 +36,34 @@ async function readText(url: string, headers: HeadersInit, timeoutMs: number, en
   if (!encoding) return response.text();
   const bytes = await response.arrayBuffer();
   return new TextDecoder(encoding).decode(bytes);
+}
+
+export async function lookupOkxSwap(instId: string): Promise<{ instId: string; state: string } | null> {
+  const url = `https://www.okx.com/api/v5/public/instruments?instType=SWAP&instId=${encodeURIComponent(instId)}`;
+  const text = await withRetry(() => readText(url, { "User-Agent": UA }, 12000), 2);
+  const parsed = JSON.parse(text) as { code?: string; data?: { instId?: string; state?: string }[] };
+  if (parsed.code !== "0" || !Array.isArray(parsed.data)) return null;
+  const row = parsed.data.find((item) => item.instId === instId);
+  if (!row?.instId) return null;
+  return { instId: row.instId, state: row.state ?? "" };
+}
+
+export async function fetchOkxTickers(instIds: string[]): Promise<Map<string, TickQuote>> {
+  const wanted = new Set(instIds);
+  const found = new Map<string, TickQuote>();
+  if (wanted.size === 0) return found;
+  const text = await withRetry(() =>
+    readText("https://www.okx.com/api/v5/market/tickers?instType=SWAP", { "User-Agent": UA }, 12000),
+  );
+  const parsed = JSON.parse(text) as { code?: string; data?: { instId?: string; last?: string; ts?: string }[] };
+  if (parsed.code !== "0" || !Array.isArray(parsed.data)) return found;
+  for (const row of parsed.data) {
+    if (!row.instId || !wanted.has(row.instId)) continue;
+    const last = Number(row.last);
+    const ts = Number(row.ts);
+    if (last > 0 && ts > 0) found.set(row.instId, { last, ts });
+  }
+  return found;
 }
 
 export async function fetchHq(codes: string[]): Promise<HqQuote[]> {
@@ -132,7 +162,9 @@ export async function fetchBars(
       { tf: "5m", run: () => fetchOkx(id, "5m", "5m", cfg.okxBarsLimit) },
     );
     notes.push(`OKX 公开 K 线 ${id}。日线用 ${cfg.okxDailyBarParam}（上海时间 0 点切日）。信号只用已收盘 K。`);
-    if (instrument.relatedGroup === "us_tech") notes.push("美股永续不是交易所现货。休市时段不要当成正规盘中。");
+    if (instrument.relatedGroup === "us_tech" && !usCashOpen(now)) {
+      notes.push("美股永续不是交易所现货。现在不是现金时段，不要当成正规盘中。");
+    }
   } else {
     jobs.push(
       { tf: "1d", run: () => fetchSinaDaily(contract, now) },

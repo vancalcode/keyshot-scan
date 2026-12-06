@@ -15,6 +15,7 @@ import type {
   Timeframe,
 } from "../types";
 import { applyBias, computeBias, referenceBias } from "./bias";
+import { freshestBar, labelFromBar } from "../quote";
 import { tfLabel, trimPrice } from "../format";
 import { channelConflicts, scanTimeframe, type FrameResult } from "./structure";
 
@@ -439,10 +440,8 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   }
 
   const singleSwing = column === "WATCH" && !primary;
-  const lastBar = [...(hourlyBars ?? dailyBars ?? [])].filter((bar) => !bar.anomaly).at(-1);
-  const lastLabel = lastBar
-    ? `${trimPrice(lastBar.close)} · ${shortTime(lastBar.time)}${lastBar.confirm ? "" : " · 未收盘"}`
-    : "—";
+  const lastBar = freshestBar(prepared);
+  const lastLabel = lastBar ? labelFromBar(lastBar, new Date(input.nowMs)) : "—";
 
   const tags: string[] = [];
   if (!cfg.biasFilterEnabled) tags.push("方向过滤关");

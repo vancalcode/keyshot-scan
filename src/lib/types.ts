@@ -37,6 +37,8 @@ export interface Instrument {
   snapshotContract: string;
   contractQuality: "main" | "degraded";
   okxInstId?: string;
+  /** Set on user-added OKX names so the board group is explicit. */
+  marketGroup?: "futures" | "us" | "crypto" | "metals";
 }
 
 export interface Bar {
@@ -170,6 +172,9 @@ export interface WorkbenchRow {
   invalidate: string;
   nextAction: string;
   lastLabel: string;
+  /** Exchange timestamp of the displayed quote, when we have one. */
+  quoteAtMs?: number;
+  marketGroup?: "futures" | "us" | "crypto" | "metals";
   tags: string[];
   priority: Instrument["priority"];
   relatedGroup?: string;
