@@ -228,6 +228,10 @@ function summaryFor(
     return `${eqName} ${trimPrice(setup.eqPrice)} 已刺到 ${trimPrice(setup.sweepExtreme)}，还差收盘信号 K`;
   }
   if (setup.missing === "sweep") return `${eqName} ${members || trimPrice(setup.eqPrice)} 已成形，还没清扫`;
+  if (setup.wickOk === false && setup.capColumn) {
+    const wickSide = eqName === "等低" ? "下" : "上";
+    return `单点池 ${trimPrice(setup.eqPrice)} 已经被清扫并收回，但极值 K 没有明显${wickSide}影线，先放候选`;
+  }
   if (setup.capColumn) return `${eqName} ${trimPrice(setup.eqPrice)} 结构在，日线方向不够明确，先不升硬信号`;
   return singleSwing ? "近端只有单个摆动，等高或等低还没成双" : "近端没有清晰的双等点";
 }

@@ -103,6 +103,8 @@ export interface Setup {
   trueBreak?: boolean;
   /** A target that existed at the signal has since been traded through. */
   targetRealized?: boolean;
+  /** Single-extreme pool: whether the sweep candle carried a clear wick. */
+  wickOk?: boolean;
   eqTf: Timeframe;
   structureTf?: Timeframe | null;
   eqDiscovery: "native" | "xtf_map";

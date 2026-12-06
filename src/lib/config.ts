@@ -29,6 +29,8 @@ export interface ScanConfig {
   maxSweepDepthAtrK: number;
   /** Lower/upper wick must cover at least this fraction of the range. */
   signalWickRatio: number;
+  /** A single-extreme pool needs this wick at the sweep bar to become a hard signal. */
+  extremeWickRatio: number;
   /** Alternate path: a strong body that closes back through the level. */
   signalBodyRatio: number;
   signalExtraBars: number;
@@ -81,6 +83,7 @@ export const DEFAULT_CONFIG: ScanConfig = {
   minSweepDepthTolK: 0.15,
   maxSweepDepthAtrK: 1.3,
   signalWickRatio: 0.35,
+  extremeWickRatio: 0.3,
   signalBodyRatio: 0.45,
   signalExtraBars: 1,
   channelLookback: 60,

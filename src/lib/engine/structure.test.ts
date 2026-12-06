@@ -138,3 +138,41 @@ describe("equal levels split at taken liquidity", () => {
     expect(setup?.sweepExtreme).toBe(13740);
   });
 });
+
+describe("single-extreme liquidity pools", () => {
+  function poolBars(wick: "strong" | "none"): Bar[] {
+    const bars: Bar[] = [];
+    for (let i = 0; i < 32; i += 1) {
+      let b = barAt(i, 105, 105.4, 105.2, 105.1);
+      if (i === 10) b = barAt(i, 100, 100.4, 100.2, 100.1);
+      else if (i >= 11 && i <= 20) b = barAt(i, 104, 104.4, 104.2, 104.1);
+      else if (i === 21 && wick === "strong") b = barAt(i, 99.5, 101.5, 101.2, 101);
+      else if (i === 21) b = barAt(i, 99.5, 101.5, 101.4, 99.6);
+      else if (i >= 22) b = barAt(i, 103, 103.4, 103.2, 103.1);
+      bars.push(b);
+    }
+    return bars;
+  }
+
+  it("lets a single swing become hard when the sweep candle has a wick", () => {
+    const frame = scanTimeframe(poolBars("strong"), DEFAULT_CONFIG, "60m", "futures_60m");
+    const setup = frame.setups.find((item) => item.eqPrice === 100 && item.complete);
+    expect(setup).toBeTruthy();
+    expect(setup?.members).toHaveLength(1);
+    expect(setup?.wickOk).toBe(true);
+    expect(setup?.capColumn).toBeUndefined();
+  });
+
+  it("caps a single swing at candidate when the sweep candle has no wick", () => {
+    const frame = scanTimeframe(poolBars("none"), DEFAULT_CONFIG, "60m", "futures_60m");
+    const setup = frame.setups.find((item) => item.eqPrice === 100 && item.complete);
+    expect(setup).toBeTruthy();
+    expect(setup?.wickOk).toBe(false);
+    expect(setup?.capColumn).toBe("CANDIDATE");
+  });
+
+  it("does not invent single pools on the daily frame", () => {
+    const frame = scanTimeframe(poolBars("strong"), DEFAULT_CONFIG, "1d", "futures_daily");
+    expect(frame.setups.some((item) => item.eqPrice === 100)).toBe(false);
+  });
+});

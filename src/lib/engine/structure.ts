@@ -368,6 +368,17 @@ function newExtremeAfter(bars: Bar[], breakTime: string | undefined, side: Side)
     : after.reduce((high, bar) => Math.max(high, bar.high), after[0].high);
 }
 
+/** A single-extreme pool is only a hard signal when the sweep candle shows a wick. */
+function extremeHasWick(bars: Bar[], side: Side, time: string | undefined, ratio: number): boolean {
+  if (!time) return false;
+  const bar = bars.find((item) => item.time === time);
+  if (!bar) return false;
+  const range = bar.high - bar.low;
+  if (!(range > 0)) return false;
+  const wick = side === "long" ? Math.min(bar.open, bar.close) - bar.low : bar.high - Math.max(bar.open, bar.close);
+  return wick >= ratio * range;
+}
+
 export function scanTimeframe(
   bars: Bar[],
   cfg: ScanConfig,
@@ -393,6 +404,27 @@ export function scanTimeframe(
     if (active.members.length >= 2 && activeSpan < cfg.eqMinSpanBars) continue;
     eqs.push(active);
   }
+  // ICT: a single swing extreme is a liquidity pool on its own. Equal levels
+  // still rank higher; a swept single pool needs a wick to become hard.
+  // Daily keeps equal levels only: its layer weight is highest, so a single
+  // daily swing would always dominate the board over the intraday pool being
+  // watched.
+  const covered = new Set(eqs.flatMap((eq) => eq.members.map((member) => member.time)));
+  const singles: EqualLevel[] =
+    tf === "1d"
+      ? []
+      : swings
+          .filter((swing) => !covered.has(swing.time))
+          .map((swing) => ({
+            side: swing.side,
+            price: swing.price,
+            members: [{ time: swing.time, price: swing.price, index: swing.index }],
+            toleranceUsed: tol,
+            quality: "clear" as const,
+            eqTf: tf,
+            structureTf: null,
+            discovery: "native" as const,
+          }));
   const channel = detectChannel(
     closed,
     atrValue,
@@ -404,15 +436,12 @@ export function scanTimeframe(
   const lastIndex = closed.length - 1;
   const setups: Setup[] = [];
 
-  for (const eq of eqs) {
+  for (const eq of [...eqs, ...singles]) {
     if (eq.quality !== "clear") continue;
     const newest = eq.members.reduce((max, member) => Math.max(max, member.index), 0);
     const age = lastIndex - newest;
     if (age > cfg.eqMaxAgeBars) continue;
     const evaluated = evaluateEq(closed, eq, atrValue, tol, cfg);
-    // A single-touch era is not an equal level; keep it only to report a pool
-    // that has just been taken.
-    if (eq.members.length < 2 && !evaluated.trueBreak) continue;
     const setup = shell(eq, atrValue, layer);
     setup.ageBars = age;
     setup.trueBreak = evaluated.trueBreak;
@@ -422,6 +451,12 @@ export function scanTimeframe(
     setup.signalOhlc = evaluated.signalOhlc;
     setup.missing = evaluated.missing;
     setup.complete = evaluated.complete && !evaluated.trueBreak;
+
+    // Single-extreme pool: the sweep candle must show a wick to become hard.
+    if (eq.members.length < 2 && setup.complete) {
+      setup.wickOk = extremeHasWick(closed, setup.side, evaluated.sweepTime, cfg.extremeWickRatio);
+      if (!setup.wickOk) setup.capColumn = setup.capColumn ?? "CANDIDATE";
+    }
 
     if (evaluated.trueBreak) {
       setup.complete = false;
