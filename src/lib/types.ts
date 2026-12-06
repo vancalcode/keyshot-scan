@@ -10,6 +10,24 @@ export type ColumnStatus =
 /** How a hard signal ended, for the review journal. */
 export type SignalOutcome = "stopped" | "invalidated" | "target" | "broken" | "demoted";
 
+/** Component breakdown of the 0-100 setup score, for display and tuning. */
+export interface ScoreParts {
+  /** 0-35, layer weight (daily > 1H/60m > xtf > 15m > 5m). */
+  layer: number;
+  /** 0-15, equal-level touches and tightness (single pool: wick quality). */
+  eq: number;
+  /** 0-15, sweep depth relative to ATR. */
+  sweep: number;
+  /** 0-10, signal candle wick/body. */
+  signal: number;
+  /** 0-10, cross-timeframe confirmation. */
+  xtf: number;
+  /** 0-10, how fresh the level is. */
+  freshness: number;
+  /** 0-5, reward/risk to the first target. */
+  rr: number;
+}
+
 export type Side = "long" | "short";
 export type EqualSide = "high" | "low";
 export type Timeframe = "1d" | "4H" | "1H" | "60m" | "15m" | "5m";
@@ -214,6 +232,8 @@ export interface WorkbenchRow {
   signalKey?: string;
   /** Engine rank of the primary setup; higher sits higher in the board. */
   score?: number;
+  /** Component breakdown behind `score`. */
+  scoreParts?: ScoreParts;
   /** Why a hard signal left the hard column, when it did. */
   outcome?: SignalOutcome;
   marketGroup?: MarketGroup;

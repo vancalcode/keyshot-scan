@@ -11,11 +11,13 @@ import type {
   Instrument,
   LayerName,
   PriceLine,
+  ScoreParts,
   Setup,
   Side,
   Timeframe,
 } from "../types";
 import { applyBias, computeBias, referenceBias } from "./bias";
+import { emptyScoreParts, scoreParts as scorePartsOf, scoreSetup } from "./score";
 import { freshestBar, labelFromBar } from "../quote";
 import { tfLabel, trimPrice } from "../format";
 import { channelConflicts, scanTimeframe, type FrameResult } from "./structure";
@@ -45,8 +47,10 @@ export interface AnalyzeResult {
   tags: string[];
   levels: ChartLevels | null;
   primary: Setup | null;
-  /** Higher is a cleaner setup. Used only to pick one name inside a related group. */
+  /** 0-100 quality score shown on the board; see score.ts. */
   score: number;
+  /** Component breakdown behind `score`. */
+  scoreParts: ScoreParts;
   lastLabel: string;
   warnings: string[];
 }
@@ -292,6 +296,7 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
       levels: null,
       primary: null,
       score: 0,
+      scoreParts: emptyScoreParts(),
       lastLabel: "—",
       warnings,
     };
@@ -534,7 +539,8 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
     tags,
     levels: levelsFor(primary, column),
     primary,
-    score: primary ? rank(primary) : 0,
+    score: primary ? scoreSetup(primary, cfg) : 0,
+    scoreParts: primary ? scorePartsOf(primary, cfg) : emptyScoreParts(),
     lastLabel,
     warnings,
   };

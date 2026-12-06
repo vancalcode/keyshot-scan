@@ -113,6 +113,7 @@ export function analysisToRow(
     lastLabel: analysis.lastLabel,
     signalKey: signal?.key,
     score: analysis.score,
+    scoreParts: analysis.scoreParts,
     outcome,
     marketGroup: marketGroupOf(instrument),
     board: instrument.board,
@@ -353,6 +354,7 @@ export function materializeInstrument(input: MaterializeInput): { row: Workbench
     row.quoteAtMs = undefined;
     row.signalKey = undefined;
     row.score = undefined;
+    row.scoreParts = undefined;
     row.outcome = undefined;
     row.nextAction = "等报价恢复后再扫";
     row.invalidate = "—";

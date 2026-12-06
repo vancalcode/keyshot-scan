@@ -701,7 +701,16 @@ function Card({
           <h3 className={`truncate font-semibold ${strong ? "text-[15px]" : "text-[14px]"}`}>
             {row.symbol}
             {strong && row.score != null ? (
-              <span className="ml-1.5 rounded bg-cand/10 px-1 text-[10px] font-normal text-cand">分 {row.score}</span>
+              <span
+                className="ml-1.5 rounded bg-cand/10 px-1 text-[10px] font-normal text-cand"
+                title={
+                  row.scoreParts
+                    ? `层级 ${Math.round(row.scoreParts.layer)} · 等点 ${Math.round(row.scoreParts.eq)} · 清扫 ${Math.round(row.scoreParts.sweep)} · 信号 ${Math.round(row.scoreParts.signal)} · 跨周期 ${Math.round(row.scoreParts.xtf)} · 新鲜 ${Math.round(row.scoreParts.freshness)} · 盈亏比 ${Math.round(row.scoreParts.rr)}`
+                    : undefined
+                }
+              >
+                分 {row.score}
+              </span>
             ) : null}
           </h3>
           {price ? (
