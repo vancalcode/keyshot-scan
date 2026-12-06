@@ -223,7 +223,13 @@ function summaryFor(
   if (setup.filtered === "channel_no_fade") return `${eqName} ${trimPrice(setup.eqPrice)} 落在通道里，这个假突破模型不反做`;
   if (setup.filtered === "bias_counter") return `${eqName} ${trimPrice(setup.eqPrice)} 还在，但和日线方向相反，先观察`;
   if (setup.exhausted) return `${eqName} ${trimPrice(setup.eqPrice)} 这一段已经走开，需要重标`;
-  if (setup.invalidated) return `${eqName}之后收盘已经打掉清扫极值，结构作废`;
+  if (setup.invalidated) {
+    if (setup.stopHit) {
+      const stopText = setup.stop != null ? ` ${trimPrice(setup.stop)}` : "";
+      return `${eqName}之后已经打到止损${stopText}，信号作废`;
+    }
+    return `${eqName}之后收盘已经打掉清扫极值，结构作废`;
+  }
   if (setup.missing === "signal" && setup.sweepExtreme != null) {
     return `${eqName} ${trimPrice(setup.eqPrice)} 已刺到 ${trimPrice(setup.sweepExtreme)}，还差收盘信号 K`;
   }

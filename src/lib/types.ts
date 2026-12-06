@@ -100,6 +100,8 @@ export interface Setup {
   filtered?: "channel_no_fade" | "bias_counter";
   exhausted?: boolean;
   invalidated?: boolean;
+  /** Invalidated because price traded through the stop, not because a close broke the sweep extreme. */
+  stopHit?: boolean;
   trueBreak?: boolean;
   /** A target that existed at the signal has since been traded through. */
   targetRealized?: boolean;

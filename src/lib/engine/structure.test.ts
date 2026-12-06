@@ -176,3 +176,23 @@ describe("single-extreme liquidity pools", () => {
     expect(frame.setups.some((item) => item.eqPrice === 100)).toBe(false);
   });
 });
+
+describe("stop-touch invalidation", () => {
+  it("drops a setup whose stop is traded through even if the close stays inside", () => {
+    const bars: Bar[] = [];
+    for (let i = 0; i < 32; i += 1) {
+      let b = barAt(i, 105, 105.4, 105.2, 105.1);
+      if (i === 10) b = barAt(i, 100, 100.4, 100.2, 100.1);
+      else if (i >= 11 && i <= 20) b = barAt(i, 104, 104.4, 104.2, 104.1);
+      else if (i === 21) b = barAt(i, 99.5, 101.5, 101.2, 101);
+      else if (i === 22) b = barAt(i, 99.2, 101.8, 100.5, 100.4); // stop ~99.4 hit, close inside
+      else if (i >= 23) b = barAt(i, 103, 103.4, 103.2, 103.1);
+      bars.push(b);
+    }
+    const frame = scanTimeframe(bars, DEFAULT_CONFIG, "60m", "futures_60m");
+    const setup = frame.setups.find((item) => item.eqPrice === 100);
+    expect(setup?.invalidated).toBe(true);
+    expect(setup?.stopHit).toBe(true);
+    expect(setup?.complete).toBe(false);
+  });
+});

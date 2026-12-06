@@ -246,15 +246,32 @@ export function channelConflicts(channel: Channel, side: Side): boolean {
   return (channel.direction === "up" && side === "short") || (channel.direction === "down" && side === "long");
 }
 
-function invalidatedAfter(bars: Bar[], side: Side, extreme: number, signalTime: string): boolean {
+/**
+ * Doc 7.5 invalidates on a close beyond the sweep extreme. The stop sits just
+ * outside that extreme, so a bar that trades through the stop has also broken
+ * the setup even if it closes back inside (ETH 12-07 00:00 took out 1454.8 but
+ * closed 1451.28, below the 1453.5 sweep high).
+ */
+function invalidationReason(
+  bars: Bar[],
+  side: Side,
+  extreme: number,
+  signalTime: string,
+  stop: number | undefined,
+): "close" | "stop" | null {
   const start = bars.findIndex((bar) => bar.time === signalTime);
-  if (start < 0) return false;
+  if (start < 0) return null;
+  let stopHit = false;
   for (let i = start + 1; i < bars.length; i++) {
     if (!bars[i].confirm) continue;
-    if (side === "long" && bars[i].close < extreme) return true;
-    if (side === "short" && bars[i].close > extreme) return true;
+    if (side === "long" && bars[i].close < extreme) return "close";
+    if (side === "short" && bars[i].close > extreme) return "close";
+    if (stop != null) {
+      if (side === "long" && bars[i].low <= stop) stopHit = true;
+      if (side === "short" && bars[i].high >= stop) stopHit = true;
+    }
   }
-  return false;
+  return stopHit ? "stop" : null;
 }
 
 function exhaustedAfter(bars: Bar[], side: Side, entry: number, signalTime: string, atrValue: number, cfg: ScanConfig): boolean {
@@ -400,8 +417,14 @@ export function scanTimeframe(
   for (const segments of splitEqualsAtBreaks(clustered, closed, atrValue, cfg)) {
     const active = segments[segments.length - 1];
     if (!active) continue;
-    const activeSpan = active.members[active.members.length - 1].index - active.members[0].index;
-    if (active.members.length >= 2 && activeSpan < cfg.eqMinSpanBars) continue;
+    // Daily only keeps real equal levels (2+ touches); a split-era singleton is
+    // an intraday pool concept, and its ATR is too large a yardstick.
+    if (active.members.length < 2) {
+      if (tf === "1d") continue;
+    } else {
+      const activeSpan = active.members[active.members.length - 1].index - active.members[0].index;
+      if (activeSpan < cfg.eqMinSpanBars) continue;
+    }
     eqs.push(active);
   }
   // ICT: a single swing extreme is a liquidity pool on its own. Equal levels
@@ -504,8 +527,10 @@ export function scanTimeframe(
         setup.side === "long"
           ? `${tfLabel(tf)}收盘跌破 ${trimPrice(setup.sweepExtreme)}`
           : `${tfLabel(tf)}收盘升破 ${trimPrice(setup.sweepExtreme)}`;
-      if (invalidatedAfter(closed, setup.side, setup.sweepExtreme, setup.signalTime)) {
+      const broken = invalidationReason(closed, setup.side, setup.sweepExtreme, setup.signalTime, stop);
+      if (broken) {
         setup.invalidated = true;
+        setup.stopHit = broken === "stop";
         setup.complete = false;
       } else if (setup.targetRealized || exhaustedAfter(closed, setup.side, entry, setup.signalTime, atrValue, cfg)) {
         setup.exhausted = true;
