@@ -217,5 +217,9 @@ export function readWatchlistPatch(storage: Storage | null): WatchlistPatch {
 }
 
 export function writeWatchlistPatch(storage: Storage | null, patch: WatchlistPatch): void {
-  storage?.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify({ v: 1, ...patch }));
+  try {
+    storage?.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify({ v: 1, ...patch }));
+  } catch {
+    // Keep the in-memory watchlist usable when storage is unavailable or full.
+  }
 }

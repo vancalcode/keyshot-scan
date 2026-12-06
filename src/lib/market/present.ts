@@ -5,7 +5,8 @@ import { marketGroupOf } from "../markets";
 import { labelFromHq, labelFromTicker, type TickQuote } from "../quote";
 import { formatShanghai } from "../time";
 import type { BoardSnapshot, Candle, ChartLevels, ColumnStatus, Instrument, WorkbenchRow } from "../types";
-import { SS_DOCUMENTED_LEVELS, snapshotRow } from "../snapshot";
+import { DOCUMENTED_LEVELS, documentedStillValid } from "../documented";
+import { snapshotRow } from "../snapshot";
 import { contractBelongs, findInstrument, WATCHLIST } from "../watchlist";
 import { candidateCodes, contractFromQuotes, fetchBars, fetchHq, fetchOkxTickers } from "./feed";
 import type { HqQuote } from "./parse";
@@ -283,14 +284,6 @@ function slim(bars: { time: string; open: number; high: number; low: number; clo
     .map((bar) => ({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close }));
 }
 
-function ssStillValid(candles: Candle[]): boolean {
-  const index = candles.findIndex(
-    (candle) => candle.time.startsWith("2026-12-04 22:00") && candle.low === 13740 && candle.close === 13790,
-  );
-  if (index < 0) return false;
-  return candles.slice(index + 1).every((candle) => candle.close >= 13740);
-}
-
 function placeholderSnapshot(instrument: Instrument): WorkbenchRow {
   return {
     id: instrument.id,
@@ -343,8 +336,12 @@ export async function loadInstrumentPage(
     "5m": slim(feed.barsByTf["5m"], now.getTime()),
   };
   let levels = analysis.levels;
-  if (id === "fut.SS" && analysis.column !== "HARD_SIGNAL" && ssStillValid(candles["60m"])) {
-    levels = SS_DOCUMENTED_LEVELS;
+  if (analysis.column !== "HARD_SIGNAL") {
+    for (const entry of DOCUMENTED_LEVELS) {
+      if (entry.id !== id || !documentedStillValid(entry, candles[entry.tf])) continue;
+      levels = entry.levels;
+      break;
+    }
   }
   const sourceTf = levels?.sourceTf;
   const initialTf: InstrumentPageData["initialTf"] =
@@ -411,7 +408,7 @@ export async function loadInstrumentPage(
       lastLabel,
       quoteAtMs,
       warnings: analysis.warnings,
-      sourceNote: [...feed.notes, contractNote].join(""),
+      sourceNote: [...feed.notes, contractNote].join(" "),
       agree: analysis.column === seed.column,
     },
     levels,

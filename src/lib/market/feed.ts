@@ -126,13 +126,13 @@ function sinaDateToken(now: Date): string {
 async function fetchSinaDaily(contract: string, now: Date): Promise<Bar[]> {
   const url = `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/InnerFuturesNewService.getDailyKLine?symbol=${encodeURIComponent(contract)}&type=${sinaDateToken(now)}`;
   const text = await withRetry(() => readText(url, { Referer: "https://finance.sina.com.cn", "User-Agent": UA }, 12000), 2);
-  return sinaToBars(parseSinaJsonp(text), contract, "1d");
+  return sinaToBars(parseSinaJsonp(text), contract, "1d", now);
 }
 
-async function fetchSinaMinutes(contract: string, type: "60" | "15" | "5", tf: Timeframe): Promise<Bar[]> {
+async function fetchSinaMinutes(contract: string, type: "60" | "15" | "5", tf: Timeframe, now: Date): Promise<Bar[]> {
   const url = `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/=/InnerFuturesNewService.getFewMinLine?symbol=${encodeURIComponent(contract)}&type=${type}`;
   const text = await withRetry(() => readText(url, { Referer: "https://finance.sina.com.cn", "User-Agent": UA }, 12000), 2);
-  return sinaToBars(parseSinaJsonp(text), contract, tf);
+  return sinaToBars(parseSinaJsonp(text), contract, tf, now);
 }
 
 async function fetchOkx(instId: string, bar: string, tf: Timeframe, limit: number): Promise<Bar[]> {
@@ -168,9 +168,9 @@ export async function fetchBars(
   } else {
     jobs.push(
       { tf: "1d", run: () => fetchSinaDaily(contract, now) },
-      { tf: "60m", run: () => fetchSinaMinutes(contract, "60", "60m") },
-      { tf: "15m", run: () => fetchSinaMinutes(contract, "15", "15m") },
-      { tf: "5m", run: () => fetchSinaMinutes(contract, "5", "5m") },
+      { tf: "60m", run: () => fetchSinaMinutes(contract, "60", "60m", now) },
+      { tf: "15m", run: () => fetchSinaMinutes(contract, "15", "15m", now) },
+      { tf: "5m", run: () => fetchSinaMinutes(contract, "5", "5m", now) },
     );
     notes.push(`新浪 InnerFuturesNewService ${contract}。公开行情，可能延迟。`);
   }

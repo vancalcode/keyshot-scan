@@ -1,5 +1,5 @@
 import type { ScanConfig } from "../config";
-import { DEFAULT_CONFIG } from "../config";
+import { DEFAULT_CONFIG, LAYER_WEIGHT } from "../config";
 import { shanghaiToUtcMs } from "../time";
 import type {
   Bar,
@@ -50,15 +50,6 @@ export interface AnalyzeResult {
   warnings: string[];
 }
 
-const WEIGHT: Record<LayerName, number> = {
-  futures_daily: 40,
-  main_1h: 30,
-  futures_60m: 30,
-  xtf: 20,
-  fast_15m: 10,
-  fast_5m: 5,
-};
-
 function prepare(bars: Bar[] | undefined, nowMs: number, hours: number): Bar[] | undefined {
   if (!bars) return undefined;
   const byTime = new Map<string, Bar>();
@@ -97,7 +88,7 @@ function isHard(setup: Setup): boolean {
 }
 
 function rank(setup: Setup): number {
-  return WEIGHT[setup.layer] * 100 + setup.members.length * 10 - (setup.ageBars ?? 0);
+  return LAYER_WEIGHT[setup.layer] * 100 + setup.members.length * 10 - (setup.ageBars ?? 0);
 }
 
 function best(setups: Setup[]): Setup | null {
@@ -231,19 +222,21 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   const cfg = input.cfg ?? DEFAULT_CONFIG;
   const hourly: Timeframe = input.instrument.kind === "okx_swap" ? "1H" : "60m";
   const prepared: Partial<Record<Timeframe, Bar[]>> = {};
+  const closedByTf: Partial<Record<Timeframe, Bar[]>> = {};
   for (const tf of ["1d", "4H", "1H", "60m", "15m", "5m"] as Timeframe[]) {
     const bars = prepare(input.barsByTf[tf], input.nowMs, cfg.anomalyFutureHours);
-    if (bars) prepared[tf] = bars;
+    if (bars) {
+      prepared[tf] = bars;
+      closedByTf[tf] = usableClosed(bars);
+    }
   }
 
   const warnings = [...(input.missingTfs ?? []).map((tf) => `${tfLabel(tf)}没拉到`)];
-  const daily = prepared["1d"];
-  const reference = referenceBias(usableClosed(daily), cfg, input.contract);
-  const bias = computeBias(usableClosed(daily), cfg, input.contract);
+  const dailyClosed = closedByTf["1d"] ?? [];
+  const reference = referenceBias(dailyClosed, cfg, input.contract);
+  const bias = computeBias(dailyClosed, cfg, input.contract);
 
-  const hourlyBars = prepared[hourly];
-  const dailyBars = prepared["1d"];
-  const dataOk = usableClosed(hourlyBars).length >= 20 || usableClosed(dailyBars).length >= 20;
+  const dataOk = (closedByTf[hourly]?.length ?? 0) >= 20 || dailyClosed.length >= 20;
   if (!dataOk) {
     return {
       column: "NO_DATA",
@@ -270,7 +263,7 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   const scan = (tf: Timeframe, layer: LayerName) => {
     const bars = prepared[tf];
     if (!bars) return;
-    if (usableClosed(bars).length < cfg.swingLeft + cfg.swingRight + 8) return;
+    if ((closedByTf[tf]?.length ?? 0) < cfg.swingLeft + cfg.swingRight + 8) return;
     frames.set(tf, scanTimeframe(bars, cfg, tf, layer));
   };
   scan("1d", "futures_daily");
@@ -366,11 +359,11 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
       (item) =>
         isHard(item) &&
         item.side !== setup.side &&
-        WEIGHT[item.layer] > WEIGHT[setup.layer] &&
+        LAYER_WEIGHT[item.layer] > LAYER_WEIGHT[setup.layer] &&
         (setup.complete || setup.missing),
     );
     if (blocked && (setup.layer === "fast_15m" || setup.layer === "fast_5m" || setup.layer === "xtf" || setup.layer === "futures_60m" || setup.layer === "main_1h")) {
-      if (WEIGHT[blocked.layer] > WEIGHT[setup.layer]) continue;
+      if (LAYER_WEIGHT[blocked.layer] > LAYER_WEIGHT[setup.layer]) continue;
     }
     if (
       setup.complete &&
@@ -413,7 +406,7 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   } else if (candidates.length > 0) {
     const nearEnough = candidates.filter((setup) => {
       if (setup.missing !== "sweep") return true;
-      const last = usableClosed(prepared[setup.eqTf]).at(-1)?.close;
+      const last = closedByTf[setup.eqTf]?.at(-1)?.close;
       if (last == null || setup.atr <= 0) return true;
       return Math.abs(last - setup.eqPrice) <= cfg.candidateMaxAtr * setup.atr;
     });

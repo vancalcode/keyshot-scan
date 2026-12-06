@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { monthCodes, parseOkxCandles, parseSinaHq, parseSinaJsonp, pickMain, sinaToBars } from "./parse";
+import { monthCodes, parseOkxCandles, parseSinaHq, parseSinaJsonp, pickMain, sinaToBars, type SinaK } from "./parse";
 
 describe("Sina and OKX parsers", () => {
   it("reads the first-round hq field positions", () => {
@@ -17,6 +17,26 @@ describe("Sina and OKX parsers", () => {
     const bars = sinaToBars(parseSinaJsonp(text), "SS2701", "60m");
     expect(bars).toHaveLength(1);
     expect(bars[0]).toMatchObject({ open: 13795, high: 13840, low: 13740, close: 13790, confirm: true });
+  });
+
+  it("marks unfinished Sina minute bars unconfirmed", () => {
+    const rows = [
+      { d: "2026-12-05 14:00:00", o: "1", h: "2", l: "0.5", c: "1.5" },
+      { d: "2026-12-06 11:30:00", o: "1", h: "2", l: "0.5", c: "1.5" },
+    ];
+    const now = new Date("2026-12-06T10:00:00+08:00");
+    const bars = sinaToBars(rows as SinaK[], "SS2701", "60m", now);
+    expect(bars.map((bar) => bar.confirm)).toEqual([true, false]);
+  });
+
+  it("holds today's Sina daily bar back from confirmation", () => {
+    const rows = [
+      { d: "2026-12-04", o: "1", h: "2", l: "0.5", c: "1.5" },
+      { d: "2026-12-06", o: "1", h: "2", l: "0.5", c: "1.5" },
+    ];
+    const now = new Date("2026-12-06T15:30:00+08:00");
+    const bars = sinaToBars(rows as SinaK[], "SS2701", "1d", now);
+    expect(bars.map((bar) => bar.confirm)).toEqual([true, false]);
   });
 
   it("keeps OKX confirm flags and Shanghai time", () => {

@@ -15,7 +15,12 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const body = (await request.json()) as { instrument?: unknown; contract?: string };
+  let body: { instrument?: unknown; contract?: string };
+  try {
+    body = (await request.json()) as { instrument?: unknown; contract?: string };
+  } catch {
+    return Response.json({ error: "请求不是有效的 JSON" }, { status: 400 });
+  }
   const instrument = sanitizeInstrument(body.instrument);
   if (!instrument) return Response.json({ error: "这只标的没有通过校验" }, { status: 400 });
   const data = await loadInstrumentPage(instrument.id, body.contract, new Date(), instrument as Instrument);

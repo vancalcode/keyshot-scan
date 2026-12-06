@@ -114,6 +114,7 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
     let extreme = side === "long" ? bars[i].low : bars[i].high;
     let extremeTime = bars[i].time;
     let signal: Bar | null = null;
+    let signalIndex = -1;
     let consumed = 1;
     const lastK = Math.min(cfg.pierceMaxBars, bars.length - i);
     for (let k = 0; k < lastK; k++) {
@@ -126,6 +127,7 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
         }
         if (bar.close > level) {
           signal = bar;
+          signalIndex = i + k;
           break;
         }
       } else {
@@ -135,6 +137,7 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
         }
         if (bar.close < level) {
           signal = bar;
+          signalIndex = i + k;
           break;
         }
       }
@@ -151,12 +154,14 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
       continue;
     }
     if (depth > maxDepth) {
+      // Deliberate: one over-deep pierce marks the level as a true break and
+      // stops evaluating this equal. It does not search later piercings.
       return { complete: false, trueBreak: true, sweepExtreme: extreme, sweepTime: extremeTime };
     }
 
     let chosen: Bar | null = signalOk(signal, side, level, cfg) ? signal : null;
     if (!chosen && cfg.signalExtraBars > 0) {
-      const next = bars[bars.indexOf(signal) + 1];
+      const next = bars[signalIndex + 1];
       if (next && closesThrough(next, side, level) && signalOk(next, side, level, cfg)) chosen = next;
     }
     if (!chosen) {

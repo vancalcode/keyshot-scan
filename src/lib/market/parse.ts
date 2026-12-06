@@ -1,4 +1,4 @@
-import { formatShanghai } from "../time";
+import { formatShanghai, shanghaiDateParts, shanghaiToUtcMs } from "../time";
 import type { Bar, Timeframe } from "../types";
 
 export interface HqQuote {
@@ -55,7 +55,7 @@ export function pickMain(quotes: HqQuote[]): HqQuote | null {
   return live.slice().sort((a, b) => b.volume - a.volume || b.oi - a.oi)[0] ?? null;
 }
 
-interface SinaK {
+export interface SinaK {
   d?: string;
   o?: string;
   h?: string;
@@ -76,7 +76,16 @@ export function parseSinaJsonp(text: string): SinaK[] {
   return Array.isArray(parsed) ? (parsed as SinaK[]) : [];
 }
 
-export function sinaToBars(rows: SinaK[], contract: string, timeframe: Timeframe): Bar[] {
+/**
+ * Sina has no confirm flag, so infer it instead of trusting every row.
+ * Intraday bars end at their timestamp (Shanghai); today's daily bar is only
+ * treated as closed once its trading day has passed. Unfinished bars stay
+ * plottable but can never become a hard signal.
+ */
+export function sinaToBars(rows: SinaK[], contract: string, timeframe: Timeframe, now: Date = new Date()): Bar[] {
+  const { year, month, day } = shanghaiDateParts(now);
+  const today = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const nowMs = now.getTime();
   const bars: Bar[] = [];
   for (const row of rows) {
     if (!row.d) continue;
@@ -85,6 +94,9 @@ export function sinaToBars(rows: SinaK[], contract: string, timeframe: Timeframe
     const low = Number(row.l);
     const close = Number(row.c);
     if (![open, high, low, close].every(Number.isFinite)) continue;
+    const intraday = row.d.includes(" ");
+    const endMs = shanghaiToUtcMs(row.d);
+    const confirm = intraday ? endMs > 0 && endMs < nowMs : row.d.slice(0, 10) < today;
     bars.push({
       contract,
       timeframe,
@@ -95,7 +107,7 @@ export function sinaToBars(rows: SinaK[], contract: string, timeframe: Timeframe
       close,
       volume: Number(row.v ?? 0) || 0,
       oi: row.p != null ? Number(row.p) : undefined,
-      confirm: true,
+      confirm,
       source: "sina",
     });
   }

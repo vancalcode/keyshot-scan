@@ -1,4 +1,4 @@
-import type { BoardSnapshot, ChartLevels, ColumnStatus, WorkbenchRow } from "./types";
+import type { BoardSnapshot, ColumnStatus, WorkbenchRow } from "./types";
 import { findInstrument } from "./watchlist";
 
 const AT = "2026-12-05 17:37";
@@ -343,22 +343,6 @@ export const SNAPSHOT_BOARD: BoardSnapshot = {
     "期货日线收到 12-04。60 分钟大多到 12-04 夜盘。OKX 约 12-05 17:00–17:20 拉取；美股永续截到周五收盘前。周六期货休市。",
   rows: SEEDS.map(rowFromSeed),
   errors: [],
-};
-
-/** Documented SS2701 levels, used only when that exact signal candle is still in the fetched series. */
-export const SS_DOCUMENTED_LEVELS: ChartLevels = {
-  sourceTf: "60m",
-  lines: [
-    { price: 13767.5, title: "等低 13767.5", kind: "eq" },
-    { price: 13790, title: "入场 13790", kind: "entry" },
-    { price: 13737, title: "止损 13737", kind: "stop" },
-    { price: 13995, title: "目标 13995", kind: "target" },
-  ],
-  markers: [
-    { time: "2026-11-30 10:00:00", position: "belowBar", text: "等低", kind: "eq" },
-    { time: "2026-12-01 10:00:00", position: "belowBar", text: "等低", kind: "eq" },
-    { time: "2026-12-04 22:00:00", position: "belowBar", text: "信号", kind: "signal" },
-  ],
 };
 
 export function snapshotRow(id: string): WorkbenchRow | undefined {

@@ -147,7 +147,11 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
         refreshedAt: nextRefreshed,
         haltedUntil: nextHalted,
       };
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      try {
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      } catch {
+        // Private mode or a full quota must not break the scan result in memory.
+      }
     },
     [],
   );
@@ -243,7 +247,7 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
         booted.current = true;
       }
     }
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
     // Boot once. Later refreshes are driven by the clock effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps

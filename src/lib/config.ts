@@ -1,4 +1,4 @@
-import type { BiasMode, ColumnStatus } from "./types";
+import type { BiasMode, ColumnStatus, LayerName } from "./types";
 
 /**
  * Tunable scan parameters.
@@ -48,8 +48,6 @@ export interface ScanConfig {
   xtfEnabled: boolean;
   xtfContextNearAtrK: number;
   xtfAllowHard: boolean;
-  xtfEqMinSepBars: number;
-  xtfEqMinSpanBars: number;
   biasFilterEnabled: boolean;
   emaPeriod: number;
   biasMode: BiasMode;
@@ -96,8 +94,6 @@ export const DEFAULT_CONFIG: ScanConfig = {
   xtfEnabled: true,
   xtfContextNearAtrK: 1,
   xtfAllowHard: true,
-  xtfEqMinSepBars: 5,
-  xtfEqMinSpanBars: 10,
   biasFilterEnabled: false,
   emaPeriod: 20,
   biasMode: "ema20_slope",
@@ -108,6 +104,16 @@ export const DEFAULT_CONFIG: ScanConfig = {
   biasMinDailyBars: 60,
   biasNeutralPolicy: "WATCH",
   okxDailyBarParam: "1D",
+};
+
+/** Relative strength of a setup when several layers disagree. Used by engine ranking and cross-direction suppression. */
+export const LAYER_WEIGHT: Record<LayerName, number> = {
+  futures_daily: 40,
+  main_1h: 30,
+  futures_60m: 30,
+  xtf: 20,
+  fast_15m: 10,
+  fast_5m: 5,
 };
 
 export function withConfig(patch: Partial<ScanConfig>): ScanConfig {
