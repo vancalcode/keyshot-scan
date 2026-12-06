@@ -1,0 +1,14 @@
+name = "keyshot-tick"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Every five minutes, 24×7. The Vercel endpoint decides which market groups are
+# in session, so this single schedule covers A-shares, US cash hours, OKX and
+# the futures day/night sessions.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+# Fill these with `wrangler secret put` instead of committing them:
+#   npx wrangler secret put TICK_URL
+#   npx wrangler secret put TICK_SECRET

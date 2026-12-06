@@ -1,0 +1,186 @@
+import nodemailer, { type Transporter } from "nodemailer";
+import { trimPrice } from "../format";
+import type { InstrumentPageData } from "../market/present";
+import { formatShanghai } from "../time";
+
+export interface MailResult {
+  ok: boolean;
+  messageId?: string;
+  error?: string;
+}
+
+export interface MailContent {
+  subject: string;
+  text: string;
+  html: string;
+}
+
+const DEFAULT_BASE_URL = "https://keyshot-scan.vercel.app";
+
+function baseUrl(): string {
+  return (process.env.APP_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+}
+
+export function mailConfigured(): boolean {
+  return Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+}
+
+export function mailMaxPerDay(): number {
+  const parsed = Number(process.env.MAIL_MAX_PER_DAY ?? 40);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 40;
+}
+
+let transport: Transporter | null = null;
+
+function getTransport(): Transporter {
+  if (transport) return transport;
+  const port = Number(process.env.SMTP_PORT ?? 465);
+  transport = nodemailer.createTransport({
+    host: process.env.SMTP_HOST ?? "smtp.163.com",
+    port,
+    secure: port === 465,
+    auth: { user: process.env.SMTP_USER ?? "", pass: process.env.SMTP_PASS ?? "" },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+  return transport;
+}
+
+function esc(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    const map: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    return map[char] ?? char;
+  });
+}
+
+function price(value: number | undefined | null): string {
+  return value == null || !Number.isFinite(value) ? "—" : trimPrice(value);
+}
+
+function pageUrl(id: string, contract: string): string {
+  return `${baseUrl()}/instruments/${encodeURIComponent(id)}?contract=${encodeURIComponent(contract)}`;
+}
+
+interface Line {
+  label: string;
+  value: string;
+}
+
+function detailLines(page: InstrumentPageData): Line[] {
+  const signal = page.live.signal;
+  const lines: Line[] = [];
+  lines.push({ label: "合约", value: `${page.contract} · ${page.venueLabel}` });
+  if (signal) {
+    const tf = signal.eqTf;
+    lines.push({ label: "等点", value: `${price(signal.eqPrice)}（${tf}）` });
+    if (signal.sweepExtreme != null) {
+      lines.push({
+        label: "清扫",
+        value: `${price(signal.sweepExtreme)}${signal.sweepTime ? `（${signal.sweepTime}）` : ""}`,
+      });
+    }
+    if (signal.signalTime) {
+      const ohlc = signal.signalOhlc;
+      lines.push({
+        label: "信号 K",
+        value: ohlc
+          ? `${signal.signalTime} · O${price(ohlc[0])} H${price(ohlc[1])} L${price(ohlc[2])} C${price(ohlc[3])}`
+          : signal.signalTime,
+      });
+    }
+    lines.push({ label: "入场", value: price(signal.entry) });
+    lines.push({ label: "止损", value: price(signal.stop) });
+    if (signal.targets.length > 0) {
+      lines.push({
+        label: "目标",
+        value: signal.targets
+          .map((target) => `${price(target.price)}${target.kind === "planned" ? "（计划位）" : "（对侧流动性）"}`)
+          .join(" · "),
+      });
+    }
+    if (signal.invalidate) lines.push({ label: "作废", value: signal.invalidate });
+  }
+  lines.push({ label: "最新价", value: page.live.lastLabel });
+  if (page.live.summary) lines.push({ label: "说明", value: page.live.summary });
+  return lines;
+}
+
+export function buildSignalMail(pages: InstrumentPageData[], now: Date): MailContent {
+  const first = pages[0];
+  const subject =
+    pages.length === 1
+      ? `[Keyshot] 硬信号 · ${first.symbol} ${first.live.sideLabel} · ${formatShanghai(now, false).slice(5)}`
+      : `[Keyshot] 硬信号 ${pages.length} 条 · ${formatShanghai(now, false).slice(5)}`;
+  const textLines: string[] = [
+    `流动性扫描台 · 硬信号提醒（${formatShanghai(now, false)} 上海）`,
+    "同一根信号 K 不会重复提醒；换了合约或出现新的信号 K 才会再发。",
+    "",
+  ];
+  const htmlBlocks: string[] = [
+    `<p style="margin:0 0 4px;font-size:15px;font-weight:600">流动性扫描台 · 硬信号提醒</p>`,
+    `<p style="margin:0 0 12px;color:#666;font-size:12px">扫描时间 ${esc(formatShanghai(now, false))}（上海）· 同一信号不重复提醒</p>`,
+  ];
+  pages.forEach((page, index) => {
+    const link = pageUrl(page.id, page.contract);
+    const heading = `${index + 1}) ${page.symbol} ${page.live.sideLabel} · ${page.live.layer}`;
+    textLines.push(heading);
+    for (const line of detailLines(page)) textLines.push(`   ${line.label}：${line.value}`);
+    textLines.push(`   链接：${link}`, "");
+    const rows = detailLines(page)
+      .map(
+        (line) =>
+          `<tr><td style="padding:2px 10px 2px 0;color:#777;vertical-align:top">${esc(line.label)}</td><td style="padding:2px 0">${esc(line.value)}</td></tr>`,
+      )
+      .join("");
+    htmlBlocks.push(
+      `<div style="margin:0 0 14px;padding:12px 14px;border:1px solid #e6e0d6;border-radius:8px">` +
+        `<p style="margin:0 0 6px;font-size:14px;font-weight:600">${esc(heading)}</p>` +
+        `<table style="border-collapse:collapse;font-size:12px;line-height:18px">${rows}</table>` +
+        `<p style="margin:8px 0 0;font-size:12px"><a href="${esc(link)}" style="color:#1b6647">打开 K 线</a></p>` +
+        `</div>`,
+    );
+  });
+  textLines.push("个人研究记录，不是下单指令；价格以你的交易终端为准。");
+  htmlBlocks.push(`<p style="margin:0;color:#777;font-size:11px">个人研究记录，不是下单指令；价格以你的交易终端为准。</p>`);
+  return {
+    subject,
+    text: textLines.join("\n"),
+    html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;color:#1b1815">${htmlBlocks.join("")}</div>`,
+  };
+}
+
+function recipients(): { from: string; to: string } {
+  const user = process.env.SMTP_USER ?? "";
+  return {
+    from: process.env.MAIL_FROM ?? user,
+    to: process.env.MAIL_TO ?? user,
+  };
+}
+
+export async function sendSignalMail(pages: InstrumentPageData[], now = new Date()): Promise<MailResult> {
+  if (pages.length === 0) return { ok: true };
+  if (!mailConfigured()) return { ok: false, error: "没有配置 SMTP_USER / SMTP_PASS" };
+  const content = buildSignalMail(pages, now);
+  try {
+    const info = await getTransport().sendMail({ ...recipients(), subject: content.subject, text: content.text, html: content.html });
+    return { ok: true, messageId: info.messageId };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "邮件发送失败" };
+  }
+}
+
+export async function sendTestMail(now = new Date()): Promise<MailResult> {
+  if (!mailConfigured()) return { ok: false, error: "没有配置 SMTP_USER / SMTP_PASS" };
+  try {
+    const info = await getTransport().sendMail({
+      ...recipients(),
+      subject: `[Keyshot] 测试邮件 · ${formatShanghai(now, false)}`,
+      text: `这是一封测试邮件。收到它说明 163 SMTP、授权码和收件人都配好了。\n\n${formatShanghai(now, false)}（上海）`,
+      html: `<p>这是一封测试邮件。收到它说明 163 SMTP、授权码和收件人都配好了。</p><p style="color:#777;font-size:12px">${esc(formatShanghai(now, false))}（上海）</p>`,
+    });
+    return { ok: true, messageId: info.messageId };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "邮件发送失败" };
+  }
+}

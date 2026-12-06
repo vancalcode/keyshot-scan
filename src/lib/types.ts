@@ -117,6 +117,29 @@ export interface Setup {
   ageBars?: number;
 }
 
+/**
+ * A closed hard signal, flattened for the page cache and for e-mail dedupe.
+ * `key` is stable while the same signal candle and contract stay the same.
+ */
+export interface SignalSnapshot {
+  key: string;
+  layer: LayerName;
+  side: Side;
+  eqPrice: number;
+  eqTf: Timeframe;
+  structureTf?: Timeframe | null;
+  eqDiscovery: "native" | "xtf_map";
+  sweepExtreme?: number;
+  sweepTime?: string;
+  signalTime?: string;
+  signalOhlc?: [number, number, number, number];
+  entry?: number;
+  stop?: number;
+  targets: TargetLevel[];
+  invalidate?: string;
+  atr: number;
+}
+
 export interface DirectionBias {
   contract: string;
   tf: "1d";
@@ -178,6 +201,8 @@ export interface WorkbenchRow {
   lastLabel: string;
   /** Exchange timestamp of the displayed quote, when we have one. */
   quoteAtMs?: number;
+  /** Stable id of the hard signal on this row, when there is one. */
+  signalKey?: string;
   marketGroup?: MarketGroup;
   board?: AShareBoard;
   tags: string[];

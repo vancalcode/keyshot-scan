@@ -1,8 +1,10 @@
 import { DEFAULT_CONFIG } from "../config";
+import { DOCUMENTED_LEVELS, documentedStillValid } from "../documented";
 import { analyzeInstrument, type AnalyzeResult } from "../engine/analyze";
 import { COLUMN_LABEL, VENUE_LABEL } from "../format";
 import { marketGroupOf } from "../markets";
-import { labelFromHq, labelFromTicker, type TickQuote } from "../quote";
+import { labelFromHq, labelFromTicker } from "../quote";
+import { snapshotRow } from "../snapshot";
 import { formatShanghai } from "../time";
 import type {
   AShareBoard,
@@ -12,13 +14,22 @@ import type {
   ColumnStatus,
   Instrument,
   MarketGroup,
+  SignalSnapshot,
   WorkbenchRow,
 } from "../types";
-import { DOCUMENTED_LEVELS, documentedStillValid } from "../documented";
-import { snapshotRow } from "../snapshot";
 import { contractBelongs, findInstrument, WATCHLIST } from "../watchlist";
-import { candidateCodes, contractFromQuotes, fetchAShareHq, fetchBars, fetchHq, fetchOkxTickers } from "./feed";
-import type { HqQuote } from "./parse";
+import {
+  EMPTY_QUOTE_BUNDLE,
+  candidateCodes,
+  contractFromQuotes,
+  fetchAShareHq,
+  fetchBars,
+  fetchHq,
+  fetchOkxTickers,
+  fetchQuoteBundle,
+  type FeedBars,
+  type QuoteBundle,
+} from "./feed";
 
 const COLUMN_RANK: Record<ColumnStatus, number> = {
   HARD_SIGNAL: 0,
@@ -28,6 +39,41 @@ const COLUMN_RANK: Record<ColumnStatus, number> = {
   NO_DATA: 4,
 };
 
+/** Bars kept per timeframe in the page payload. 280 was the old live-only slice. */
+const PAGE_BARS = 200;
+
+/**
+ * Hard signals get a stable key while the signal candle, contract and layer are
+ * unchanged. The cron dedupes e-mail on it; a new bar or a rolled contract is a
+ * new signal on purpose.
+ */
+export function signalSnapshotOf(
+  instrument: Instrument,
+  contract: string,
+  analysis: AnalyzeResult,
+): SignalSnapshot | null {
+  const primary = analysis.primary;
+  if (analysis.column !== "HARD_SIGNAL" || !primary || !primary.signalTime) return null;
+  return {
+    key: [instrument.id, contract, primary.layer, primary.side, primary.eqPrice.toFixed(6), primary.signalTime].join("|"),
+    layer: primary.layer,
+    side: primary.side,
+    eqPrice: primary.eqPrice,
+    eqTf: primary.eqTf,
+    structureTf: primary.structureTf ?? null,
+    eqDiscovery: primary.eqDiscovery,
+    sweepExtreme: primary.sweepExtreme,
+    sweepTime: primary.sweepTime,
+    signalTime: primary.signalTime,
+    signalOhlc: primary.signalOhlc,
+    entry: primary.entry,
+    stop: primary.stop,
+    targets: primary.targets,
+    invalidate: primary.invalidateText,
+    atr: primary.atr,
+  };
+}
+
 export function analysisToRow(
   instrument: Instrument,
   contract: string,
@@ -35,6 +81,7 @@ export function analysisToRow(
   analysis: AnalyzeResult,
   sourceNote: string,
 ): WorkbenchRow {
+  const signal = signalSnapshotOf(instrument, contract, analysis);
   return {
     id: instrument.id,
     symbol: instrument.name,
@@ -48,6 +95,7 @@ export function analysisToRow(
     invalidate: analysis.invalidate,
     nextAction: analysis.nextAction,
     lastLabel: analysis.lastLabel,
+    signalKey: signal?.key,
     marketGroup: marketGroupOf(instrument),
     board: instrument.board,
     tags: [
@@ -69,13 +117,11 @@ function applyLiveQuote(
   row: WorkbenchRow,
   instrument: Instrument,
   contract: string,
-  quotes: HqQuote[],
-  aShareQuotes: HqQuote[],
-  tickers: Map<string, TickQuote>,
+  bundle: QuoteBundle,
   now: Date,
 ): boolean {
   if (instrument.kind === "okx_swap") {
-    const tick = tickers.get(instrument.okxInstId ?? "");
+    const tick = bundle.tickers.get(instrument.okxInstId ?? "");
     const labeled = tick ? labelFromTicker(tick, now) : null;
     if (!labeled) return false;
     row.lastLabel = labeled.label;
@@ -83,14 +129,14 @@ function applyLiveQuote(
     return true;
   }
   if (instrument.kind === "a_share") {
-    const quote = aShareQuotes.find((item) => item.code === contract && !item.empty);
+    const quote = bundle.aShareQuotes.find((item) => item.code === contract && !item.empty);
     const labeled = quote ? labelFromHq(quote, now) : null;
     if (!labeled) return false;
     row.lastLabel = labeled.label;
     row.quoteAtMs = labeled.atMs;
     return true;
   }
-  const quote = quotes.find((item) => item.code === contract && !item.empty);
+  const quote = bundle.quotes.find((item) => item.code === contract && !item.empty);
   const labeled = quote ? labelFromHq(quote, now) : null;
   if (!labeled) return false;
   row.lastLabel = labeled.label;
@@ -98,14 +144,212 @@ function applyLiveQuote(
   return true;
 }
 
+function slim(
+  bars: { time: string; open: number; high: number; low: number; close: number; anomaly?: boolean }[] | undefined,
+  nowMs: number,
+  limit: number,
+): Candle[] {
+  return (bars ?? [])
+    .filter((bar) => !bar.anomaly && Number.isFinite(bar.close))
+    .filter((bar) => {
+      const ms = Date.parse(bar.time.length === 10 ? `${bar.time}T00:00:00+08:00` : bar.time.replace(" ", "T") + "+08:00");
+      return Number.isFinite(ms) && ms <= nowMs + 6 * 3_600_000;
+    })
+    .slice(-limit)
+    .map((bar) => ({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close }));
+}
+
+export function placeholderRow(instrument: Instrument): WorkbenchRow {
+  return {
+    id: instrument.id,
+    symbol: instrument.name,
+    contract: instrument.snapshotContract,
+    venue: instrument.venue,
+    column: "WATCH",
+    layer: "—",
+    sideLabel: "—",
+    side: null,
+    summary: "刚加入名单，没有 12-05 的快照。",
+    invalidate: "—",
+    nextAction: "等这次扫描",
+    lastLabel: "—",
+    tags: ["用户添加"],
+    priority: instrument.priority,
+    relatedGroup: instrument.relatedGroup,
+    contractQuality: instrument.contractQuality,
+    marketGroup: marketGroupOf(instrument),
+    biasLabel: "方向过滤关",
+    biasNote: "没有历史快照。",
+    sourceNote: "",
+  };
+}
+
+export interface InstrumentPageData {
+  id: string;
+  symbol: string;
+  contract: string;
+  marketGroup: MarketGroup;
+  board?: AShareBoard;
+  venueLabel: string;
+  priorityNote: string;
+  snapshot: WorkbenchRow;
+  live: {
+    column: ColumnStatus;
+    columnLabel: string;
+    summary: string;
+    invalidate: string;
+    nextAction: string;
+    sideLabel: string;
+    layer: string;
+    biasLabel: string;
+    biasNote: string;
+    lastLabel: string;
+    quoteAtMs?: number;
+    warnings: string[];
+    sourceNote: string;
+    agree: boolean;
+    /** Present only for a closed hard signal that this quote has not invalidated. */
+    signal?: SignalSnapshot | null;
+  };
+  levels: ChartLevels | null;
+  candles: Record<"1d" | "60m" | "15m" | "5m", Candle[]>;
+  initialTf: "1d" | "60m" | "15m" | "5m";
+  timeframes: { id: "1d" | "60m" | "15m" | "5m"; label: string }[];
+  fetchedAt: string;
+  /** Epoch ms of the fetch, used by the page cache to decide freshness. */
+  fetchedAtMs: number;
+  /** Set when the payload came from the cache and is older than a minute. */
+  stale?: boolean;
+  habitNote: string;
+}
+
+export interface MaterializeInput {
+  instrument: Instrument;
+  contract: string;
+  quality: "main" | "degraded";
+  analysis: AnalyzeResult;
+  feed: FeedBars;
+  quotes: QuoteBundle;
+  now: Date;
+  seed: WorkbenchRow;
+  sourceNote: string;
+  pageBars?: number;
+}
+
+function buildPage(input: MaterializeInput & { row: WorkbenchRow }): InstrumentPageData {
+  const { instrument, contract, quality, analysis, feed, row, seed, now } = input;
+  const limit = input.pageBars ?? PAGE_BARS;
+  const hourly = instrument.kind === "okx_swap" ? feed.barsByTf["1H"] : feed.barsByTf["60m"];
+  const candles = {
+    "1d": slim(feed.barsByTf["1d"], now.getTime(), limit),
+    "60m": slim(hourly, now.getTime(), limit),
+    "15m": slim(feed.barsByTf["15m"], now.getTime(), limit),
+    "5m": slim(feed.barsByTf["5m"], now.getTime(), limit),
+  };
+  let levels = analysis.levels;
+  if (analysis.column !== "HARD_SIGNAL") {
+    for (const entry of DOCUMENTED_LEVELS) {
+      if (entry.id !== instrument.id || !documentedStillValid(entry, candles[entry.tf])) continue;
+      levels = entry.levels;
+      break;
+    }
+  }
+  const sourceTf = levels?.sourceTf;
+  const initialTf: InstrumentPageData["initialTf"] =
+    sourceTf === "15m" ? "15m" : sourceTf === "5m" ? "5m" : sourceTf === "1d" ? "1d" : "60m";
+  const show5m =
+    seed.column === "HARD_SIGNAL" ||
+    seed.column === "CANDIDATE" ||
+    analysis.column === "HARD_SIGNAL" ||
+    analysis.column === "CANDIDATE" ||
+    analysis.primary?.eqTf === "5m" ||
+    analysis.primary?.layer === "fast_15m" ||
+    analysis.primary?.layer === "xtf";
+  const timeframes: InstrumentPageData["timeframes"] = [
+    { id: "1d", label: "日线" },
+    { id: "60m", label: "60分钟" },
+    { id: "15m", label: "15分钟" },
+  ];
+  if (show5m) timeframes.push({ id: "5m", label: "5分钟" });
+  const contractNote =
+    instrument.kind === "a_share"
+      ? `${contract} 按代码直取，没有换月。${instrument.notes ?? ""}`
+      : quality === "degraded"
+        ? `${contract} 是连续合约，不是可交易月码。`
+        : contract === instrument.snapshotContract
+          ? `合约沿用 ${formatShanghai(new Date("2026-12-05T17:37:00+08:00"), false)} 快照里的 ${contract}。重新扫描会按成交量再确认主力。`
+          : `合约 ${contract} 来自这次扫描的主力发现。`;
+  const aShareQuoteMissing = instrument.kind === "a_share" && row.quoteAtMs == null;
+  const liveColumn: ColumnStatus = aShareQuoteMissing ? "NO_DATA" : row.column;
+  const liveWarnings = aShareQuoteMissing
+    ? [...analysis.warnings, "A 股实时报价为空，旧 K 线不算这次的实时信号"]
+    : analysis.warnings;
+  const signal = aShareQuoteMissing ? null : signalSnapshotOf(instrument, contract, analysis);
+  return {
+    id: instrument.id,
+    symbol: instrument.name,
+    contract,
+    marketGroup: marketGroupOf(instrument),
+    board: instrument.board,
+    venueLabel: VENUE_LABEL[instrument.venue],
+    priorityNote: instrument.notes ?? "",
+    snapshot: seed,
+    live: {
+      column: liveColumn,
+      columnLabel: COLUMN_LABEL[liveColumn],
+      summary: aShareQuoteMissing ? "A 股没有拿到有效报价，不把旧 K 线当成这次的实时信号" : row.summary,
+      invalidate: aShareQuoteMissing ? "—" : analysis.invalidate,
+      nextAction: analysis.nextAction,
+      sideLabel: analysis.sideLabel,
+      layer: analysis.layer,
+      biasLabel: analysis.biasLabel,
+      biasNote: analysis.biasNote,
+      lastLabel: row.lastLabel,
+      quoteAtMs: row.quoteAtMs,
+      warnings: liveWarnings,
+      sourceNote: [input.sourceNote, contractNote].filter(Boolean).join(" "),
+      agree: liveColumn === seed.column,
+      signal,
+    },
+    levels,
+    candles,
+    initialTf: timeframes.some((item) => item.id === initialTf) ? initialTf : "60m",
+    timeframes,
+    fetchedAt: formatShanghai(now, false),
+    fetchedAtMs: now.getTime(),
+    habitNote: "笔记，不参与过滤：两次失败可以停手，大约 1:2 再考虑保本，单笔大约 1% 仓位。",
+  };
+}
+
+/** Pure assembly: one fetch becomes one board row plus one cacheable page payload. */
+export function materializeInstrument(input: MaterializeInput): { row: WorkbenchRow; page: InstrumentPageData } {
+  const { instrument, contract, quality, analysis, quotes, now } = input;
+  const row = analysisToRow(instrument, contract, quality, analysis, input.sourceNote);
+  const quoted = applyLiveQuote(row, instrument, contract, quotes, now);
+  if (instrument.kind === "a_share" && !quoted) {
+    row.column = "NO_DATA";
+    row.side = null;
+    row.sideLabel = "—";
+    row.summary = "A 股没有拿到有效报价，不把旧 K 线当成这次的实时信号";
+    row.lastLabel = "—";
+    row.quoteAtMs = undefined;
+    row.signalKey = undefined;
+    row.nextAction = "等报价恢复后再扫";
+    row.invalidate = "—";
+    row.tags = [...row.tags, "无实时报价"];
+    row.error = "A 股实时报价为空";
+  }
+  return { row, page: buildPage({ ...input, row }) };
+}
+
 async function scanOne(
   instrument: Instrument,
   now: Date,
   resolved: { code: string; quality: "main" | "degraded"; note: string },
-  quotes: HqQuote[],
-  aShareQuotes: HqQuote[],
-  tickers: Map<string, TickQuote>,
-): Promise<{ row: WorkbenchRow; score: number }> {
+  quotes: QuoteBundle,
+  seed: WorkbenchRow,
+  pageBars: number | undefined,
+): Promise<{ row: WorkbenchRow; score: number; page: InstrumentPageData }> {
   const feed = await fetchBars(instrument, resolved.code, now);
   const analysis = analyzeInstrument({
     instrument,
@@ -115,21 +359,19 @@ async function scanOne(
     missingTfs: feed.missing,
   });
   const source = [resolved.note, ...feed.notes].join(" ");
-  const row = analysisToRow(instrument, resolved.code, resolved.quality, analysis, source);
-  const quoted = applyLiveQuote(row, instrument, resolved.code, quotes, aShareQuotes, tickers, now);
-  if (instrument.kind === "a_share" && !quoted) {
-    row.column = "NO_DATA";
-    row.side = null;
-    row.sideLabel = "—";
-    row.summary = "A 股没有拿到有效报价，不把旧 K 线当成这次的实时信号";
-    row.lastLabel = "—";
-    row.quoteAtMs = undefined;
-    row.nextAction = "等报价恢复后再扫";
-    row.invalidate = "—";
-    row.tags = [...row.tags, "无实时报价"];
-    row.error = "A 股实时报价为空";
-  }
-  return { row, score: analysis.score };
+  const { row, page } = materializeInstrument({
+    instrument,
+    contract: resolved.code,
+    quality: resolved.quality,
+    analysis,
+    feed,
+    quotes,
+    now,
+    seed,
+    sourceNote: source,
+    pageBars,
+  });
+  return { row, score: analysis.score, page };
 }
 
 function downgradeTech(items: { row: WorkbenchRow; score: number }[]): void {
@@ -143,12 +385,30 @@ function downgradeTech(items: { row: WorkbenchRow; score: number }[]): void {
     extra.row.summary = `和 ${keeper.row.symbol} 同向。科技股硬信号只留一只，这只降为待观察。${extra.row.summary}`;
     extra.row.tags = [...extra.row.tags, "相关降权"];
     extra.row.nextAction = "等领头的那只走完，或自己走出独立结构";
+    extra.row.signalKey = undefined;
   }
 }
 
-export async function runScan(now = new Date(), ids?: string[], universe: Instrument[] = WATCHLIST): Promise<BoardSnapshot> {
-  const deadline = now.getTime() + 50_000;
+export interface ScanOptions {
+  /** Wall-clock budget for this scan. The cron passes a smaller one per group. */
+  deadlineMs?: number;
+  pageBars?: number;
+}
+
+export interface ScanPayload {
+  board: BoardSnapshot;
+  pages: Map<string, InstrumentPageData>;
+}
+
+export async function runScanDetailed(
+  now = new Date(),
+  ids?: string[],
+  universe: Instrument[] = WATCHLIST,
+  options: ScanOptions = {},
+): Promise<ScanPayload> {
+  const deadline = now.getTime() + (options.deadlineMs ?? 50_000);
   const errors: string[] = [];
+  const pages = new Map<string, InstrumentPageData>();
   const pool = universe.length > 0 ? universe : WATCHLIST;
   const selected = ids ? pool.filter((item) => ids.includes(item.id)) : pool.slice();
   const codeMap = new Map<string, string[]>();
@@ -158,7 +418,7 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
     codeMap.set(instrument.id, codes);
     if (instrument.kind === "futures") allCodes.push(...codes);
   }
-  let tickers = new Map<string, TickQuote>();
+  let tickers: QuoteBundle["tickers"] = new Map();
   const okxIds = selected.flatMap((item) => (item.okxInstId ? [item.okxInstId] : []));
   if (okxIds.length > 0) {
     try {
@@ -185,6 +445,7 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
       errors.push(`A 股最新价没有拉到（${message}），这批 A 股标 NO_DATA 而不是用旧 K 线补价`);
     }
   }
+  const bundle: QuoteBundle = { quotes, aShareQuotes, tickers };
   const resolvedFor = (instrument: Instrument) => {
     if (quotes.length === 0 && instrument.kind === "futures") {
       return {
@@ -202,6 +463,7 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
   });
   const items: { row: WorkbenchRow; score: number }[] = [];
   const queue = ordered.slice();
+  const seedFor = (instrument: Instrument) => snapshotRow(instrument.id) ?? placeholderRow(instrument);
   const workers = Array.from({ length: 4 }, async () => {
     while (queue.length > 0) {
       const instrument = queue.shift();
@@ -237,7 +499,9 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
         continue;
       }
       try {
-        items.push(await scanOne(instrument, now, resolvedFor(instrument), quotes, aShareQuotes, tickers));
+        const result = await scanOne(instrument, now, resolvedFor(instrument), bundle, seedFor(instrument), options.pageBars);
+        items.push(result);
+        pages.set(instrument.id, result.page);
       } catch (error) {
         const message = error instanceof Error ? error.message : "扫描失败";
         errors.push(`${instrument.name}：${message}`);
@@ -271,87 +535,42 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
   });
   await Promise.all(workers);
   downgradeTech(items);
+  // A downgraded tech row must not stay a hard signal in the cached page either,
+  // or the next cron tick would e-mail it and the detail page would disagree.
+  for (const item of items) {
+    const page = pages.get(item.row.id);
+    if (!page || page.live.column === item.row.column) continue;
+    page.live.column = item.row.column;
+    page.live.columnLabel = COLUMN_LABEL[item.row.column];
+    page.live.summary = item.row.summary;
+    page.live.signal = null;
+  }
   const order = new Map(pool.map((item, index) => [item.id, index]));
-  items.sort((a, b) => COLUMN_RANK[a.row.column] - COLUMN_RANK[b.row.column] || (order.get(a.row.id) ?? 0) - (order.get(b.row.id) ?? 0));
+  items.sort(
+    (a, b) => COLUMN_RANK[a.row.column] - COLUMN_RANK[b.row.column] || (order.get(a.row.id) ?? 0) - (order.get(b.row.id) ?? 0),
+  );
   return {
-    origin: "live",
-    scannedAt: formatShanghai(now, false),
-    title: "刚刚的公开行情",
-    cutoffNote: ids
-      ? "这次只拉取开市或仍在报价的品种。未开市的国内期货沿用上一次结果，不编新价格。信号仍只用已收盘 K。"
-      : "实时拉取。国内期货按夜盘时段，A 股按 09:30–11:30 / 13:00–15:00，加密货币全天，贵金属和美股永续看 OKX 是否还在报价。信号只用已收盘 K。",
-    rows: items.map((item) => item.row),
-    errors,
+    board: {
+      origin: "live",
+      scannedAt: formatShanghai(now, false),
+      title: "刚刚的公开行情",
+      cutoffNote: ids
+        ? "这次只拉取开市或仍在报价的品种。未开市的国内期货沿用上一次结果，不编新价格。信号仍只用已收盘 K。"
+        : "实时拉取。国内期货按夜盘时段，A 股按 09:30–11:30 / 13:00–15:00，加密货币全天，贵金属和美股永续看 OKX 是否还在报价。信号只用已收盘 K。",
+      rows: items.map((item) => item.row),
+      errors,
+    },
+    pages,
   };
 }
 
-export interface InstrumentPageData {
-  id: string;
-  symbol: string;
-  contract: string;
-  marketGroup: MarketGroup;
-  board?: AShareBoard;
-  venueLabel: string;
-  priorityNote: string;
-  snapshot: WorkbenchRow;
-  live: {
-    column: ColumnStatus;
-    columnLabel: string;
-    summary: string;
-    invalidate: string;
-    nextAction: string;
-    sideLabel: string;
-    layer: string;
-    biasLabel: string;
-    biasNote: string;
-    lastLabel: string;
-    quoteAtMs?: number;
-    warnings: string[];
-    sourceNote: string;
-    agree: boolean;
-  };
-  levels: ChartLevels | null;
-  candles: Record<"1d" | "60m" | "15m" | "5m", Candle[]>;
-  initialTf: "1d" | "60m" | "15m" | "5m";
-  timeframes: { id: "1d" | "60m" | "15m" | "5m"; label: string }[];
-  fetchedAt: string;
-  habitNote: string;
-}
-
-function slim(bars: { time: string; open: number; high: number; low: number; close: number; anomaly?: boolean }[] | undefined, nowMs: number): Candle[] {
-  return (bars ?? [])
-    .filter((bar) => !bar.anomaly && Number.isFinite(bar.close))
-    .filter((bar) => {
-      const ms = Date.parse(bar.time.length === 10 ? `${bar.time}T00:00:00+08:00` : bar.time.replace(" ", "T") + "+08:00");
-      return Number.isFinite(ms) && ms <= nowMs + 6 * 3_600_000;
-    })
-    .slice(-280)
-    .map((bar) => ({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close }));
-}
-
-function placeholderSnapshot(instrument: Instrument): WorkbenchRow {
-  return {
-    id: instrument.id,
-    symbol: instrument.name,
-    contract: instrument.snapshotContract,
-    venue: instrument.venue,
-    column: "WATCH",
-    layer: "—",
-    sideLabel: "—",
-    side: null,
-    summary: "刚加入名单，没有 12-05 的快照。",
-    invalidate: "—",
-    nextAction: "等这次扫描",
-    lastLabel: "—",
-    tags: ["用户添加"],
-    priority: instrument.priority,
-    relatedGroup: instrument.relatedGroup,
-    contractQuality: instrument.contractQuality,
-    marketGroup: marketGroupOf(instrument),
-    biasLabel: "方向过滤关",
-    biasNote: "没有历史快照。",
-    sourceNote: "",
-  };
+export async function runScan(
+  now = new Date(),
+  ids?: string[],
+  universe: Instrument[] = WATCHLIST,
+  options: ScanOptions = {},
+): Promise<BoardSnapshot> {
+  return (await runScanDetailed(now, ids, universe, options)).board;
 }
 
 export async function loadInstrumentPage(
@@ -361,11 +580,14 @@ export async function loadInstrumentPage(
   provided?: Instrument,
 ): Promise<InstrumentPageData | null> {
   const instrument = provided?.id === id ? provided : findInstrument(id);
-  const seed = snapshotRow(id) ?? (instrument ? placeholderSnapshot(instrument) : undefined);
+  const seed = snapshotRow(id) ?? (instrument ? placeholderRow(instrument) : undefined);
   if (!instrument || !seed) return null;
   const contract = requested && contractBelongs(instrument, requested) ? requested : instrument.snapshotContract;
   const quality = contract === instrument.snapshotContract ? instrument.contractQuality : contract.endsWith("0") ? "degraded" : "main";
-  const feed = await fetchBars(instrument, contract, now);
+  const [feed, quotes] = await Promise.all([
+    fetchBars(instrument, contract, now),
+    fetchQuoteBundle(instrument, contract).catch(() => EMPTY_QUOTE_BUNDLE),
+  ]);
   const analysis = analyzeInstrument({
     instrument,
     contract,
@@ -373,113 +595,16 @@ export async function loadInstrumentPage(
     nowMs: now.getTime(),
     missingTfs: feed.missing,
   });
-  const hourly = instrument.kind === "okx_swap" ? feed.barsByTf["1H"] : feed.barsByTf["60m"];
-  const candles = {
-    "1d": slim(feed.barsByTf["1d"], now.getTime()),
-    "60m": slim(hourly, now.getTime()),
-    "15m": slim(feed.barsByTf["15m"], now.getTime()),
-    "5m": slim(feed.barsByTf["5m"], now.getTime()),
-  };
-  let levels = analysis.levels;
-  if (analysis.column !== "HARD_SIGNAL") {
-    for (const entry of DOCUMENTED_LEVELS) {
-      if (entry.id !== id || !documentedStillValid(entry, candles[entry.tf])) continue;
-      levels = entry.levels;
-      break;
-    }
-  }
-  const sourceTf = levels?.sourceTf;
-  const initialTf: InstrumentPageData["initialTf"] =
-    sourceTf === "15m" ? "15m" : sourceTf === "5m" ? "5m" : sourceTf === "1d" ? "1d" : "60m";
-  const show5m =
-    seed.column === "HARD_SIGNAL" ||
-    seed.column === "CANDIDATE" ||
-    analysis.column === "HARD_SIGNAL" ||
-    analysis.column === "CANDIDATE" ||
-    analysis.primary?.eqTf === "5m" ||
-    analysis.primary?.layer === "fast_15m" ||
-    analysis.primary?.layer === "xtf";
-  const timeframes: InstrumentPageData["timeframes"] = [
-    { id: "1d", label: "日线" },
-    { id: "60m", label: "60分钟" },
-    { id: "15m", label: "15分钟" },
-  ];
-  if (show5m) timeframes.push({ id: "5m", label: "5分钟" });
-  let lastLabel = analysis.lastLabel;
-  let quoteAtMs: number | undefined;
-  let aShareQuoteMissing = false;
-  try {
-    if (instrument.kind === "okx_swap" && instrument.okxInstId) {
-      const tickers = await fetchOkxTickers([instrument.okxInstId]);
-      const labeled = labelFromTicker(tickers.get(instrument.okxInstId) ?? { last: 0, ts: 0 }, now);
-      if (labeled) {
-        lastLabel = labeled.label;
-        quoteAtMs = labeled.atMs;
-      }
-    } else if (instrument.kind === "a_share") {
-      const quotes = await fetchAShareHq([contract]);
-      const quote = quotes.find((item) => item.code === contract && !item.empty);
-      const labeled = quote ? labelFromHq(quote, now) : null;
-      if (labeled) {
-        lastLabel = labeled.label;
-        quoteAtMs = labeled.atMs;
-      } else {
-        aShareQuoteMissing = true;
-      }
-    } else {
-      const quotes = await fetchHq([contract]);
-      const quote = quotes.find((item) => item.code === contract && !item.empty);
-      const labeled = quote ? labelFromHq(quote, now) : null;
-      if (labeled) {
-        lastLabel = labeled.label;
-        quoteAtMs = labeled.atMs;
-      }
-    }
-  } catch {
-    // Keep the freshest bar label. Do not invent a clock.
-  }
-  const contractNote =
-    instrument.kind === "a_share"
-      ? `${contract} 按代码直取，没有换月。${instrument.notes ?? ""}`
-      : quality === "degraded"
-        ? `${contract} 是连续合约，不是可交易月码。`
-        : contract === instrument.snapshotContract
-        ? `合约沿用 ${formatShanghai(new Date("2026-12-05T17:37:00+08:00"), false)} 快照里的 ${contract}。重新扫描会按成交量再确认主力。`
-        : `合约 ${contract} 来自这次扫描的主力发现。`;
-  const liveColumn = aShareQuoteMissing ? "NO_DATA" : analysis.column;
-  const liveWarnings = aShareQuoteMissing
-    ? [...analysis.warnings, "A 股实时报价为空，旧 K 线不算这次的实时信号"]
-    : analysis.warnings;
-  return {
-    id,
-    symbol: instrument.name,
+  const { page } = materializeInstrument({
+    instrument,
     contract,
-    marketGroup: marketGroupOf(instrument),
-    board: instrument.board,
-    venueLabel: VENUE_LABEL[instrument.venue],
-    priorityNote: instrument.notes ?? "",
-    snapshot: seed,
-    live: {
-      column: liveColumn,
-      columnLabel: COLUMN_LABEL[liveColumn],
-      summary: aShareQuoteMissing ? "A 股没有拿到有效报价，不把旧 K 线当成这次的实时信号" : analysis.summary,
-      invalidate: aShareQuoteMissing ? "—" : analysis.invalidate,
-      nextAction: analysis.nextAction,
-      sideLabel: analysis.sideLabel,
-      layer: analysis.layer,
-      biasLabel: analysis.biasLabel,
-      biasNote: analysis.biasNote,
-      lastLabel,
-      quoteAtMs,
-      warnings: liveWarnings,
-      sourceNote: [...feed.notes, contractNote].join(" "),
-      agree: liveColumn === seed.column,
-    },
-    levels,
-    candles,
-    initialTf: timeframes.some((item) => item.id === initialTf) ? initialTf : "60m",
-    timeframes,
-    fetchedAt: formatShanghai(now, false),
-    habitNote: "笔记，不参与过滤：两次失败可以停手，大约 1:2 再考虑保本，单笔大约 1% 仓位。",
-  };
+    quality,
+    analysis,
+    feed,
+    quotes,
+    now,
+    seed,
+    sourceNote: feed.notes.join(" "),
+  });
+  return page;
 }

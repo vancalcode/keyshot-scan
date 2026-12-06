@@ -18,6 +18,7 @@ import {
   addToPatch,
   emptyWatchlistPatch,
   mergeWatchlist,
+  pickPatch,
   readWatchlistPatch,
   removeFromPatch,
   writeWatchlistPatch,
@@ -116,8 +117,25 @@ function openIds(now: number, list: Instrument[]): string[] {
   ];
 }
 
-export function Workbench({ initial }: { initial: BoardSnapshot }) {
-  const [board, setBoard] = useState(initial);
+export interface BackgroundStatus {
+  atMs: number;
+  stale: boolean;
+}
+
+export function Workbench({
+  initial,
+  bootBoard,
+  serverBoardAt,
+  background,
+}: {
+  initial: BoardSnapshot;
+  /** Last board the background tick wrote. Shown before any browser scan. */
+  bootBoard?: BoardSnapshot;
+  /** Epoch ms of that board, used to skip a redundant boot scan. */
+  serverBoardAt?: number | null;
+  background?: BackgroundStatus | null;
+}) {
+  const [board, setBoard] = useState<BoardSnapshot>(bootBoard ?? initial);
   const [refreshing, setRefreshing] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterId>("all");
@@ -138,9 +156,12 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
   const marksRef = useRef(refreshedAt);
   const haltedRef = useRef(haltedUntil);
   const listRef = useRef(list);
+  const patchRef = useRef(patch);
+  const fallbackRows = useMemo(() => bootBoard?.rows ?? initial.rows, [bootBoard, initial.rows]);
   marksRef.current = refreshedAt;
   haltedRef.current = haltedUntil;
   listRef.current = list;
+  patchRef.current = patch;
 
   const persist = useCallback(
     (
@@ -224,6 +245,7 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
   useEffect(() => {
     const storedPatch = readWatchlistPatch(window.localStorage);
     setPatch(storedPatch);
+    patchRef.current = storedPatch;
     const effective = mergeWatchlist(storedPatch);
     listRef.current = effective;
     const stored = readStored();
@@ -231,7 +253,7 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
       .filter((item) => !stored?.board.rows.some((row) => row.id === item.id))
       .map((item) => item.id);
     if (stored && Date.now() - stored.savedAt < REFRESH_MS && missing.length === 0) {
-      setBoard({ ...stored.board, rows: alignRows(stored.board.rows, effective, initial.rows) });
+      setBoard({ ...stored.board, rows: alignRows(stored.board.rows, effective, fallbackRows) });
       setRefreshedAt(stored.refreshedAt);
       setHaltedUntil(stored.haltedUntil);
       marksRef.current = stored.refreshedAt;
@@ -240,14 +262,28 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
       booted.current = true;
     } else {
       if (stored) {
-        setBoard({ ...stored.board, rows: alignRows(stored.board.rows, effective, initial.rows) });
+        setBoard({ ...stored.board, rows: alignRows(stored.board.rows, effective, fallbackRows) });
         setRefreshedAt(stored.refreshedAt ?? {});
         setHaltedUntil(stored.haltedUntil ?? {});
         marksRef.current = stored.refreshedAt ?? {};
         haltedRef.current = stored.haltedUntil ?? {};
       }
-      setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, effective, initial.rows) }));
-      const ids = dueIds(Date.now(), marksRef.current, haltedRef.current, listRef.current);
+      setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, effective, fallbackRows) }));
+      // The background tick may have scanned a minute ago; repeating it here
+      // would burn the same upstream requests for no new bars.
+      const sinceServer = serverBoardAt ? Date.now() - serverBoardAt : Number.POSITIVE_INFINITY;
+      const freshMarks =
+        sinceServer < REFRESH_MS
+          ? (Object.fromEntries(MARKET_GROUPS.map((group) => [group.id, serverBoardAt])) as Partial<
+              Record<MarketGroup, number>
+            >)
+          : {};
+      const mergedMarks = { ...marksRef.current, ...freshMarks };
+      marksRef.current = mergedMarks;
+      if (Object.keys(freshMarks).length > 0) setRefreshedAt(mergedMarks);
+      const known = new Set((bootBoard?.rows ?? []).map((row) => row.id));
+      const unknown = effective.filter((item) => !known.has(item.id)).map((item) => item.id);
+      const ids = unknown.length > 0 ? unknown : dueIds(Date.now(), mergedMarks, haltedRef.current, listRef.current);
       void refresh(ids).finally(() => {
         booted.current = true;
       });
@@ -259,6 +295,35 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
     // Boot once. Later refreshes are driven by the clock effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // The background tick only sees the server copy of the list. Adopt it when it
+  // is newer than this browser's copy, then fill in any rows the boot board lacks.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/watchlist", { cache: "no-store" });
+        if (!response.ok || cancelled) return;
+        const payload = (await response.json()) as { patch?: WatchlistPatch };
+        if (!payload.patch || cancelled) return;
+        const chosen = pickPatch(patchRef.current, payload.patch);
+        if (JSON.stringify(chosen) === JSON.stringify(patchRef.current)) return;
+        applyPatch(chosen);
+        const known = new Set((bootBoard?.rows ?? []).map((row) => row.id));
+        const unknown = mergeWatchlist(chosen)
+          .filter((item) => !known.has(item.id))
+          .map((item) => item.id);
+        if (unknown.length > 0) void refresh(unknown);
+      } catch {
+        // Offline: the local copy keeps the board usable.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Boot once; later edits are pushed from commitPatch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -306,10 +371,32 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
     return remain <= 0 ? "即将刷新" : formatCountdown(remain);
   }
 
-  function commitPatch(next: WatchlistPatch) {
+  function applyPatch(next: WatchlistPatch) {
+    patchRef.current = next;
     setPatch(next);
     writeWatchlistPatch(window.localStorage, next);
-    listRef.current = mergeWatchlist(next);
+    const effective = mergeWatchlist(next);
+    listRef.current = effective;
+    setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, effective, fallbackRows) }));
+  }
+
+  async function pushPatch(next: WatchlistPatch) {
+    try {
+      await fetch("/api/watchlist", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(next),
+        keepalive: true,
+      });
+    } catch {
+      // 本机已经存了；下次打开页面会再推一次
+    }
+  }
+
+  function commitPatch(next: WatchlistPatch) {
+    const stamped: WatchlistPatch = { ...next, updatedAt: Date.now() };
+    applyPatch(stamped);
+    void pushPatch(stamped);
   }
 
   function removeInstrument(id: string) {
@@ -321,7 +408,7 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
 
   function restoreDefaults() {
     commitPatch(emptyWatchlistPatch());
-    setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, WATCHLIST, initial.rows) }));
+    setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, WATCHLIST, fallbackRows) }));
     setRestoreArmed(false);
     setHoldSnapshot(false);
     void refresh(openIds(Date.now(), WATCHLIST));
@@ -331,7 +418,7 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
     const next = addToPatch(patch, instrument);
     commitPatch(next);
     const effective = mergeWatchlist(next);
-    setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, effective, initial.rows) }));
+    setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, effective, fallbackRows) }));
     setAdding(false);
     setHoldSnapshot(false);
     void refresh([instrument.id]);
@@ -364,6 +451,14 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
               <time className="num text-muted">{board.scannedAt}</time>
               <span className="text-muted">上海</span>
             </div>
+            {background?.stale ? (
+              <span
+                className="rounded-lg border border-up/25 bg-up/[0.04] px-3 py-1.5 text-[12px] text-up"
+                title="后台定时扫描最近一次没有按时回来，检查 Cloudflare Worker 和 /api/cron/tick"
+              >
+                后台扫描已停 {Math.max(1, Math.round((now - background.atMs) / 60_000))} 分钟
+              </span>
+            ) : null}
             <button
               type="button"
               onClick={() => {

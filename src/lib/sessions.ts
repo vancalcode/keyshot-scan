@@ -1,5 +1,5 @@
 import { aSharePriceLimit } from "./ashare";
-import { marketGroupOf, type MarketGroup } from "./markets";
+import { instrumentsInGroup, marketGroupOf, type MarketGroup } from "./markets";
 import { shanghaiDateParts } from "./time";
 import type { AShareBoard, Instrument } from "./types";
 import { WATCHLIST } from "./watchlist";
@@ -208,6 +208,32 @@ export function groupScanIds(group: MarketGroup, now: Date, list: Instrument[] =
   if (group === "futures") return futuresGroupPlan(now, list).ids;
   if (group === "a_share") return aShareGroupPlan(now, list).ids;
   return list.filter((item) => marketGroupOf(item) === group).map((item) => item.id);
+}
+
+/**
+ * Ids the background tick should scan for a group right now.
+ *
+ * Crypto and metals are 24×7 on OKX. US perps also trade overnight, but a
+ * signal outside 09:30–16:00 New York is not an exchange-hours signal, so the
+ * US group is gated on the cash session (same rule the detail page already
+ * states). Futures and A-shares use the existing session models.
+ */
+export function tickGroupIds(group: MarketGroup, now: Date, list: Instrument[] = WATCHLIST): string[] {
+  if (group === "futures") return futuresGroupPlan(now, list).ids;
+  if (group === "a_share") return aShareGroupPlan(now, list).ids;
+  if (group === "us") return usCashOpen(now) ? instrumentsInGroup("us", list).map((item) => item.id) : [];
+  return instrumentsInGroup(group, list).map((item) => item.id);
+}
+
+/** Cheapest groups first so a slow futures scan cannot starve the 24×7 ones. */
+const TICK_GROUP_ORDER: MarketGroup[] = ["crypto", "metals", "us", "a_share", "futures"];
+
+export function openGroups(now: Date, list: Instrument[] = WATCHLIST): MarketGroup[] {
+  return TICK_GROUP_ORDER.filter((group) => tickGroupIds(group, now, list).length > 0);
+}
+
+export function groupIsOpenAt(group: MarketGroup, now: Date, list: Instrument[] = WATCHLIST): boolean {
+  return tickGroupIds(group, now, list).length > 0;
 }
 
 export function instrumentRefreshable(instrument: Instrument, now: Date, quoteAtMs: number | null): boolean {

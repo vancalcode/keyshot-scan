@@ -24,10 +24,51 @@ const PROXY_ROOTS = new Set([
 export interface WatchlistPatch {
   removedIds: string[];
   added: Instrument[];
+  /** Epoch ms of the last edit. Used to pick between the browser and the server copy. */
+  updatedAt?: number;
 }
 
 export function emptyWatchlistPatch(): WatchlistPatch {
   return { removedIds: [], added: [] };
+}
+
+export function patchIsEmpty(patch: WatchlistPatch): boolean {
+  return patch.removedIds.length === 0 && patch.added.length === 0;
+}
+
+/**
+ * The background tick reads the server copy, so the browser copy must not win
+ * by accident. Newest edit wins; with no timestamps, an empty local patch (a
+ * fresh browser) defers to the server.
+ */
+export function pickPatch(local: WatchlistPatch, server: WatchlistPatch): WatchlistPatch {
+  const localStamp = local.updatedAt ?? 0;
+  const serverStamp = server.updatedAt ?? 0;
+  if (serverStamp > localStamp) return server;
+  if (localStamp > serverStamp) return local;
+  return patchIsEmpty(local) ? server : local;
+}
+
+/** Validate an untrusted patch from the wire or from localStorage. */
+export function sanitizeWatchlistPatch(raw: unknown): WatchlistPatch | null {
+  if (!raw || typeof raw !== "object") return null;
+  const item = raw as { removedIds?: unknown; added?: unknown; updatedAt?: unknown };
+  if (!Array.isArray(item.removedIds) || !Array.isArray(item.added)) return null;
+  const removedIds = [...new Set(item.removedIds.filter((id): id is string => typeof id === "string"))].slice(0, MAX_WATCHLIST);
+  const added: Instrument[] = [];
+  for (const rawItem of item.added.slice(0, MAX_WATCHLIST)) {
+    const clean = sanitizeInstrument(rawItem);
+    if (!clean) continue;
+    if (WATCHLIST.some((known) => known.id === clean.id)) continue;
+    if (added.some((have) => have.id === clean.id)) continue;
+    added.push(clean);
+  }
+  if (removedIds.length + added.length > MAX_WATCHLIST) return null;
+  return {
+    removedIds,
+    added,
+    updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : undefined,
+  };
 }
 
 /** Refuse A-share codes in futures/OKX forms, plus Nasdaq/Nikkei stand-ins. */
@@ -232,7 +273,7 @@ export function readWatchlistPatch(storage: Storage | null): WatchlistPatch {
   try {
     const raw = storage.getItem(WATCHLIST_STORAGE_KEY);
     if (!raw) return emptyWatchlistPatch();
-    const parsed = JSON.parse(raw) as { v?: number; removedIds?: unknown; added?: unknown };
+    const parsed = JSON.parse(raw) as { v?: number; removedIds?: unknown; added?: unknown; updatedAt?: unknown };
     if (parsed.v !== 1) return emptyWatchlistPatch();
     const removedIds = Array.isArray(parsed.removedIds)
       ? parsed.removedIds.filter((id): id is string => typeof id === "string")
@@ -243,7 +284,11 @@ export function readWatchlistPatch(storage: Storage | null): WatchlistPatch {
           return clean && !WATCHLIST.some((known) => known.id === clean.id) ? [clean] : [];
         })
       : [];
-    return { removedIds, added };
+    return {
+      removedIds,
+      added,
+      updatedAt: typeof parsed.updatedAt === "number" && Number.isFinite(parsed.updatedAt) ? parsed.updatedAt : undefined,
+    };
   } catch {
     return emptyWatchlistPatch();
   }
@@ -251,7 +296,7 @@ export function readWatchlistPatch(storage: Storage | null): WatchlistPatch {
 
 export function writeWatchlistPatch(storage: Storage | null, patch: WatchlistPatch): void {
   try {
-    storage?.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify({ v: 1, ...patch }));
+    storage?.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify({ v: 1, ...patch, updatedAt: Date.now() }));
   } catch {
     // Keep the in-memory watchlist usable when storage is unavailable or full.
   }

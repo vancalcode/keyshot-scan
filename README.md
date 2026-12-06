@@ -42,23 +42,64 @@ vercel --prod
 
 ### 环境变量
 
-没有必填项。公开的 OKX 和新浪接口不需要密钥。
+没有必填项也能用页面：公开的 OKX 和新浪接口不需要密钥。
 
-可选：
+要开后台上扫 + 邮件，需要这些（本地写 `.env.local`，线上写在 Vercel Project Settings）：
 
 | 变量 | 作用 |
 |---|---|
-| `CRON_SECRET` | 若设置，`GET /api/cron` 要求 `Authorization: Bearer <CRON_SECRET>`。不设置时这个地址返回 501，定时任务是关的。 |
+| `CRON_SECRET` | `/api/cron/tick` 和 `/api/notify/test` 的 Bearer 密钥；不设置时两个地址都返回 501 |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | 缓存 + 名单 + 邮件去重。也认 `KV_REST_API_URL` / `KV_REST_API_TOKEN` |
+| `SMTP_HOST` / `SMTP_PORT` | 默认 `smtp.163.com` / `465`（SSL） |
+| `SMTP_USER` / `SMTP_PASS` | 163 邮箱 + **客户端授权码**（不是登录密码） |
+| `MAIL_FROM` / `MAIL_TO` | 163 要求 From 和登录账号一致，默认都用 `SMTP_USER` |
+| `MAIL_MAX_PER_DAY` | 每日最多发几封，默认 40 |
+| `APP_BASE_URL` | 邮件里「打开 K 线」的站点地址 |
+| `CRON_DEBUG` | 设成 `1` 时允许 `?at=2026-12-07T10:00:00+08:00` 覆盖时间，用来本地演练 |
 
-定时扫描不是默认行为。若要在 Vercel 上每天 15:05（上海，UTC 07:05）扫一次，在项目里加上 cron，并配置上面的密钥：
+没配 Redis 时会退回进程内存储：页面还能用，但缓存和邮件去重都只在单个进程里，后台扫描等于没有（响应里 `"store":"memory"` 就是这种状态）。
 
-```json
-{
-  "crons": [{ "path": "/api/cron", "schedule": "5 7 * * 1-5" }]
-}
+## 后台扫描与邮件通知
+
+关掉浏览器也会继续扫。链路是：
+
+```
+Cloudflare Worker cron（*/5 * * * *）
+  → GET /api/cron/tick   Authorization: Bearer <CRON_SECRET>
+    → 读服务端名单 → 判断哪个组在盘中 → 只扫开市的组
+    → 写 Upstash（品种页缓存 + 看板）→ 新硬信号发 163 邮件
 ```
 
-Vercel Cron 会带 `Authorization: Bearer <CRON_SECRET>`。没配密钥就不要加这段。
+- **为什么不用 Vercel Cron**：Hobby 的 Cron 每天只能跑一次（精度 ±59 分钟），做不了盘中 5 分钟。
+- **时段**：A 股按 09:30–11:30 / 13:00–15:00（上海）扫；美股永续只在 09:30–16:00（纽约，自动处理夏令时）扫；OKX 的 BTC/ETH/XAU/XAG 24×7；国内期货沿用各自的日盘 / 夜盘模型。没有交易所节假日日历，节假日会照常扫，但没有新 K 线，同一根信号 K 不会重复发信。
+- **什么情况发邮件**：只发**新出现的硬信号**（`HARD_SIGNAL`，四条硬条件全满足且信号 K 已收盘）。去重键是「品种 + 合约 + 层 + 方向 + 等点价 + 信号 K 时间」，同一根 K 不重复发；换月换合约或出现新的信号 K 会再发一封。候选和作废不发。
+- **失败处理**：SMTP 失败不会记去重键，下一个 5 分钟重试（最多 3 次）；Redis 挂了会退回现场拉取，邮件仍发但去重变弱；同一时刻只允许一个 tick（Redis 锁）。
+- 看板头部超过 15 分钟没新扫描、且现在有市场在盘中，会显示「后台扫描已停 X 分钟」。
+
+### 部署后台扫描
+
+1. Vercel Marketplace 装 Upstash Redis（免费档即可），`UPSTASH_REDIS_REST_URL/TOKEN` 自动进项目。
+2. 在 Project Settings 里加上面的 `CRON_SECRET` 和 `SMTP_*`。
+3. 部署 Worker（见 `workers/tick-cron/README.md`）：
+
+```bash
+cd workers/tick-cron
+npx wrangler login
+npx wrangler secret put TICK_URL      # https://<你的域名>/api/cron/tick
+npx wrangler secret put TICK_SECRET   # 和 CRON_SECRET 一致
+npx wrangler deploy
+```
+
+4. 验证：
+
+```bash
+curl -H "Authorization: Bearer $CRON_SECRET" https://<你的域名>/api/notify/test   # 收一封测试信
+curl -H "Authorization: Bearer $CRON_SECRET" https://<你的域名>/api/cron/tick     # 手动跑一轮
+```
+
+返回体里的 `groups / scanned / hard / newSignals / mailed / errors` 就是这一轮的账；同样的请求连发两次，第二次 `newSignals` 是 0。
+
+品种页现在是「后台扫描写缓存、页面读缓存」：命中时是一次 Redis 读（本地实测 10ms 量级），没命中才回源拉 4–5 个周期 + 报价，并且报价和 K 线并行拉。缓存 15 分钟过期，超过 60 秒的缓存会先渲染再在后台刷新一次。
 
 ## 数据从哪来
 

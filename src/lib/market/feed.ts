@@ -76,6 +76,19 @@ export async function fetchOkxTickers(instIds: string[]): Promise<Map<string, Ti
   return found;
 }
 
+/** One contract only. The bulk tickers endpoint downloads the whole SWAP board. */
+export async function fetchOkxTicker(instId: string): Promise<TickQuote | null> {
+  if (!instId) return null;
+  const url = `https://www.okx.com/api/v5/market/ticker?instId=${encodeURIComponent(instId)}`;
+  const text = await withRetry(() => readText(url, { "User-Agent": UA }, 8000), 2);
+  const parsed = JSON.parse(text) as { code?: string; data?: { instId?: string; last?: string; ts?: string }[] };
+  const row = parsed.code === "0" ? parsed.data?.[0] : undefined;
+  if (!row) return null;
+  const last = Number(row.last);
+  const ts = Number(row.ts);
+  return last > 0 && ts > 0 ? { last, ts } : null;
+}
+
 export async function fetchHq(codes: string[]): Promise<HqQuote[]> {
   const quotes: HqQuote[] = [];
   for (let i = 0; i < codes.length; i += 30) {
@@ -100,6 +113,27 @@ export async function fetchAShareHq(codes: string[]): Promise<HqQuote[]> {
     quotes.push(...parseAShareHq(text));
   }
   return quotes;
+}
+
+/** Quotes a single instrument needs, in the shape the row/page builder expects. */
+export interface QuoteBundle {
+  quotes: HqQuote[];
+  aShareQuotes: HqQuote[];
+  tickers: Map<string, TickQuote>;
+}
+
+export const EMPTY_QUOTE_BUNDLE: QuoteBundle = { quotes: [], aShareQuotes: [], tickers: new Map() };
+
+export async function fetchQuoteBundle(instrument: Instrument, contract: string): Promise<QuoteBundle> {
+  if (instrument.kind === "okx_swap") {
+    const instId = instrument.okxInstId ?? contract;
+    const tick = await fetchOkxTicker(instId);
+    return { quotes: [], aShareQuotes: [], tickers: tick ? new Map([[instId, tick]]) : new Map() };
+  }
+  if (instrument.kind === "a_share") {
+    return { quotes: [], aShareQuotes: await fetchAShareHq([contract]), tickers: new Map() };
+  }
+  return { quotes: await fetchHq([contract]), aShareQuotes: [], tickers: new Map() };
 }
 
 async function fetchAShareKLine(
@@ -180,12 +214,18 @@ async function fetchOkx(instId: string, bar: string, tf: Timeframe, limit: numbe
   return parseOkxCandles(text, instId, tf);
 }
 
+export interface FeedBars {
+  barsByTf: Partial<Record<Timeframe, Bar[]>>;
+  missing: Timeframe[];
+  notes: string[];
+}
+
 export async function fetchBars(
   instrument: Instrument,
   contract: string,
   now: Date,
   cfg: ScanConfig = DEFAULT_CONFIG,
-): Promise<{ barsByTf: Partial<Record<Timeframe, Bar[]>>; missing: Timeframe[]; notes: string[] }> {
+): Promise<FeedBars> {
   const missing: Timeframe[] = [];
   const notes: string[] = [];
   const barsByTf: Partial<Record<Timeframe, Bar[]>> = {};

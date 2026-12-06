@@ -112,3 +112,45 @@
 - **硬规则零改动**：A 股复用 `1d/60m/15m/5m` 与既有 layer。只在 tags、`nextAction`、详情页 `caution` 加提示：主板涨跌停 10%（ST 5%）、创业板 / 科创板 20%、北交所 30%，T+1 当日不能平，涨跌停可能让止损失效。**提示不参与分栏**。
 - **时段**：工作日 09:30–11:30、13:00–15:00，无夜盘。看板刷新、chip 状态、详情页休市提示都按这个 gate；休市不重复请求。
 - **风险边界**：公开接口可能延迟或缺失；A 股涨跌停会让“止损”在实盘无法成交，本工具不模拟这一点。
+
+---
+
+## 7. 后台扫描、邮件通知与 K 线缓存（2026-12-06）
+
+### 7.1 改动
+
+| 主题 | 文件 | 说明 |
+|---|---|---|
+| Redis 存储 | `src/lib/server/store.ts` | Upstash 实现 + 内存兜底（本地/测试）；看板、品种页、名单、信号去重、每日发信计数、tick 锁 |
+| 品种页缓存 | `src/lib/server/pages.ts` | 15 分钟 TTL、60 秒后标记 stale；读写失败不影响页面 |
+| 后台一轮 | `src/lib/server/tick.ts` | 只扫开市组 → 合并看板 → 写缓存 → 新硬信号发信 → 记去重键 → 写 tick 状态 |
+| 时段 | `src/lib/sessions.ts` | `tickGroupIds` / `openGroups` / `groupIsOpenAt`：A 股、美股现金时段、OKX 24×7、期货夜盘 |
+| 邮件 | `src/lib/server/mail.ts` | nodemailer + 163 SMTP（465/SSL）；一封信汇总本轮所有新信号；HTML 转义 |
+| 入口 | `src/app/api/cron/tick/route.ts`、`src/app/api/notify/test/route.ts` | Bearer + `timingSafeEqual`；`maxDuration=300` |
+| 名单上云 | `src/app/api/watchlist/route.ts` | 浏览器把 `WatchlistPatch` PUT 到服务端，后台扫描才能看到手动加的标的 |
+| 页面组装 | `src/lib/market/present.ts` | 抽出 `materializeInstrument()`，同一次扫描同时产出看板行和页面缓存；`runScanDetailed()` 返回 pages |
+| 取数 | `src/lib/market/feed.ts` | `fetchQuoteBundle()`（单品种报价）与 `fetchOkxTicker()`（单合约 ticker，不再下全市场列表）；报价与 K 线并行 |
+| 前端 | `workbench.tsx`、`instrument-screen.tsx`、`app/page.tsx`、`app/instruments/[id]/page.tsx` | 首页直接读后台看板；5 分钟内跳过开机扫描；缓存页先画再后台刷新；后台停摆提示 |
+
+### 7.2 规则边界
+
+- `src/lib/engine/**` 零改动；硬规则、阈值、分栏逻辑不变。
+- 只有 `HARD_SIGNAL` 且 `primary.signalTime` 存在（已收盘信号 K）才发信；`NO_DATA`、候选、作废都不发。
+- 同一信号 K 的去重键含合约：换月换合约算新信号，属预期。
+- 美股永续只在现金时段扫（`tickGroupIds("us")` 用 `usCashOpen`），和详情页既有提示一致。
+
+### 7.3 已知限制
+
+- 没有交易所节假日日历：节假日照扫，但没有新 K 线，同一根信号 K 不重复发信。
+- Redis 不可用时退回进程内存储：页面可用，但缓存/去重只在单进程内。
+- `/api/watchlist` 的 PUT 没有鉴权（个人工具，公网可写）；写入前用 `sanitizeInstrument()` 逐条校验、上限 80，最坏是名单被改成合法标的。
+- 单轮预算：每组 45 秒、总计 240 秒；Vercel Hobby 需开 Fluid Compute 才有 300 秒上限，若仍是 60 秒，慢的那几组会留到下一轮。
+- 163 授权码只存在 `.env.local`（已被 `.gitignore` 忽略）和 Vercel 加密环境变量里，不进仓库。
+
+### 7.4 本地验证结果
+
+- `npm test`：**63/63 通过**（原 38 + 新增 25：时段分组、信号键、存储、页面缓存、邮件、tick 去重/重试/锁）
+- `npx tsc --noEmit`：零错误；`npx eslint .`：零告警
+- `npm run build`：成功，新增 `/api/cron/tick`、`/api/notify/test`、`/api/watchlist`；首屏 JS 120 KB
+- 实跑：`?at=2026-12-07T10:00:00+08:00` 一轮扫 21 个品种 6.4 秒；同参数再跑一次 `newSignals=0`（去重生效）
+- 缓存：品种页命中 `x-keyshot-cache: hit`，本地 10ms；未命中 0.7s 量级（回源 5 个周期 + 报价）

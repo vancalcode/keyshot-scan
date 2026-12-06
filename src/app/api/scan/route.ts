@@ -1,7 +1,9 @@
 import { clientKey, consumeScanBudget, MAX_BODY_CHARS } from "@/lib/rate-limit";
-import { runScan } from "@/lib/market/present";
+import { runScanDetailed } from "@/lib/market/present";
+import { createStore } from "@/lib/server/store";
 import { resolveScanUniverse } from "@/lib/watchlist-edit";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
@@ -14,17 +16,22 @@ export async function POST(request: Request) {
     );
   }
   try {
+    const store = createStore();
     const text = await request.text();
     if (text.length > MAX_BODY_CHARS) {
       return Response.json({ error: "请求太大，没有扫描" }, { status: 413 });
     }
     if (!text.trim()) {
-      const board = await runScan(new Date());
+      const { board, pages } = await runScanDetailed(new Date());
+      await store.putPages(pages).catch(() => {});
       return Response.json(board);
     }
     const body = JSON.parse(text) as { ids?: unknown; instruments?: unknown };
     const resolved = resolveScanUniverse(body.instruments, body.ids);
-    const board = await runScan(new Date(), resolved.ids, resolved.instruments);
+    const { board, pages } = await runScanDetailed(new Date(), resolved.ids, resolved.instruments);
+    // An interactive scan already paid for the bars; the next click on a symbol
+    // should not pay for them again.
+    await store.putPages(pages).catch(() => {});
     if (resolved.rejected > 0) {
       board.errors = [...board.errors, `${resolved.rejected} 条标的没有通过校验，没有扫描`];
     }

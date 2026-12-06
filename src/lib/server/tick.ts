@@ -1,0 +1,167 @@
+import { COLUMN_ORDER } from "../format";
+import type { InstrumentPageData, ScanPayload } from "../market/present";
+import { placeholderRow, runScanDetailed } from "../market/present";
+import { openGroups, shanghaiToday, tickGroupIds } from "../sessions";
+import { snapshotRow } from "../snapshot";
+import { formatShanghai } from "../time";
+import type { BoardSnapshot, ColumnStatus, Instrument, WorkbenchRow } from "../types";
+import { emptyWatchlistPatch, mergeWatchlist } from "../watchlist-edit";
+import { mailMaxPerDay, sendSignalMail, type MailResult } from "./mail";
+import type { TickRecord, TickStore } from "./store";
+
+export type Scanner = (ids: string[], universe: Instrument[], deadlineMs: number) => Promise<ScanPayload>;
+export type Mailer = (pages: InstrumentPageData[], now: Date) => Promise<MailResult>;
+
+export interface TickInput {
+  now: Date;
+  store: TickStore;
+  /** Injectable for tests; defaults to the real scan. */
+  scan?: Scanner;
+  mailer?: Mailer;
+  groupDeadlineMs?: number;
+  /** Stop starting new groups after this, so the function returns before its limit. */
+  totalBudgetMs?: number;
+}
+
+const BOARD_NOTE = "后台每 5 分钟扫一次开市的组；没开市的组沿用上一次结果。信号只用已收盘 K，同一根信号 K 不重复提醒。";
+
+function errorText(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+/**
+ * One background pass: scan only the groups that are in session, cache every
+ * page, merge into the last board, and e-mail hard signals that were not seen
+ * before. Every step is idempotent; a duplicate trigger finds the signal keys
+ * already marked and sends nothing.
+ */
+export async function runTick({
+  now,
+  store,
+  scan,
+  mailer = sendSignalMail,
+  groupDeadlineMs = 45_000,
+  totalBudgetMs = 240_000,
+}: TickInput): Promise<TickRecord> {
+  const startedAt = Date.now();
+  const base = { at: formatShanghai(now, false), atMs: now.getTime(), store: store.kind };
+
+  let locked = true;
+  try {
+    locked = await store.acquireLock("tick", 240);
+  } catch {
+    // A broken lock must not stop the scan; dedupe still guards the e-mail.
+    locked = true;
+  }
+  if (!locked) {
+    return {
+      ...base,
+      groups: [],
+      scanned: 0,
+      hard: 0,
+      newSignals: 0,
+      mailed: 0,
+      errors: [],
+      partial: false,
+      durationMs: Date.now() - startedAt,
+      skipped: "locked",
+    };
+  }
+
+  try {
+    const patch = await store.getWatchlist().catch(() => null);
+    const universe = mergeWatchlist(patch ?? emptyWatchlistPatch());
+    const groups = openGroups(now, universe);
+    const errors: string[] = [];
+    const pages = new Map<string, InstrumentPageData>();
+    let partial = false;
+    let scanned = 0;
+
+    const previous = await store.getBoard().catch(() => null);
+    const rowMap = new Map<string, WorkbenchRow>();
+    for (const row of previous?.board.rows ?? []) rowMap.set(row.id, row);
+
+    const scanFn: Scanner =
+      scan ?? ((ids, list, deadlineMs) => runScanDetailed(now, ids, list, { deadlineMs, pageBars: undefined }));
+
+    for (const group of groups) {
+      if (Date.now() - startedAt > totalBudgetMs) {
+        errors.push(`${group} 这轮时间不够，留到下一轮`);
+        partial = true;
+        break;
+      }
+      const ids = tickGroupIds(group, now, universe);
+      if (ids.length === 0) continue;
+      try {
+        const payload = await scanFn(ids, universe, groupDeadlineMs);
+        for (const row of payload.board.rows) rowMap.set(row.id, row);
+        for (const [id, page] of payload.pages) pages.set(id, page);
+        scanned += payload.board.rows.length;
+        errors.push(...payload.board.errors);
+        if (payload.board.errors.some((error) => error.includes("时间不够"))) partial = true;
+      } catch (error) {
+        errors.push(`${group}：${errorText(error, "扫描失败")}`);
+        partial = true;
+      }
+    }
+
+    const order = new Map(universe.map((item, index) => [item.id, index]));
+    const rank = Object.fromEntries(COLUMN_ORDER.map((column, index) => [column, index])) as Record<ColumnStatus, number>;
+    // A first tick after a quiet night only scans the open groups; the rest of
+    // the board keeps its 12-05 snapshot row instead of vanishing.
+    const rows = universe
+      .map((item) => rowMap.get(item.id) ?? snapshotRow(item.id) ?? placeholderRow(item))
+      .sort((a, b) => rank[a.column] - rank[b.column] || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    const board: BoardSnapshot = {
+      origin: "live",
+      scannedAt: formatShanghai(now, false),
+      title: "后台扫描",
+      cutoffNote: BOARD_NOTE,
+      rows,
+      errors,
+    };
+
+    const signals = [...pages.values()].filter((page) => page.live.column === "HARD_SIGNAL" && page.live.signal);
+    const signalKeys = signals.map((page) => page.live.signal?.key ?? "").filter(Boolean);
+    let seen = new Set<string>();
+    if (signalKeys.length > 0) {
+      seen = await store.getSignalKeys(signalKeys).catch(() => new Set<string>());
+    }
+    const fresh = signals.filter((page) => !seen.has(page.live.signal?.key ?? ""));
+    let mailed = 0;
+    if (fresh.length > 0) {
+      const day = shanghaiToday(now).replace(/-/g, "");
+      const count = await store.incrMailCount(day).catch(() => 0);
+      if (count > mailMaxPerDay()) {
+        errors.push(`今天的邮件数到了上限（${mailMaxPerDay()}），这条信号没有发`);
+      } else {
+        const result = await mailer(fresh, now).catch((error) => ({ ok: false, error: errorText(error, "邮件发送失败") }));
+        if (result.ok) {
+          mailed = fresh.length;
+          await store.markSignals(fresh.map((page) => page.live.signal?.key ?? "").filter(Boolean), formatShanghai(now, false)).catch(() => {});
+        } else {
+          errors.push(`邮件没发出去：${result.error ?? "未知原因"}`);
+        }
+      }
+    }
+
+    if (pages.size > 0) await store.putPages(pages).catch(() => {});
+    await store.setBoard(board).catch(() => {});
+
+    const record: TickRecord = {
+      ...base,
+      groups,
+      scanned,
+      hard: rows.filter((row) => row.column === "HARD_SIGNAL").length,
+      newSignals: fresh.length,
+      mailed,
+      errors,
+      partial,
+      durationMs: Date.now() - startedAt,
+    };
+    await store.setTick(record).catch(() => {});
+    return record;
+  } finally {
+    await store.releaseLock("tick").catch(() => {});
+  }
+}

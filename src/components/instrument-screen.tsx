@@ -30,11 +30,22 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
   const [now, setNow] = useState(() => Date.now());
   const refreshedAt = useRef(Date.now());
   const inflight = useRef(false);
+  const staleBoot = useRef(Boolean(initial.stale));
   const instrument = findInstrument(initial.id);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  // The server may have answered from its page cache. Paint that immediately,
+  // then refresh once in the background instead of making the user wait.
+  useEffect(() => {
+    if (!staleBoot.current) return;
+    staleBoot.current = false;
+    void reload(true);
+    // Runs once for the initial payload.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const moment = new Date(now);
@@ -65,7 +76,7 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [closed, now, polling, stale]);
 
-  async function reload() {
+  async function reload(force = false) {
     if (inflight.current) return;
     inflight.current = true;
     refreshedAt.current = Date.now();
@@ -78,9 +89,11 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
         ? await fetch("/api/instrument", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ instrument: custom, contract: data.contract }),
+            body: JSON.stringify({ instrument: custom, contract: data.contract, refresh: force }),
           })
-        : await fetch(`/api/instrument?id=${encodeURIComponent(data.id)}&contract=${encodeURIComponent(data.contract)}`);
+        : await fetch(
+            `/api/instrument?id=${encodeURIComponent(data.id)}&contract=${encodeURIComponent(data.contract)}${force ? "&refresh=1" : ""}`,
+          );
       if (!response.ok) throw new Error("行情没有更新");
       const next = (await response.json()) as InstrumentPageData;
       if (!next?.live?.lastLabel) throw new Error("行情没有更新");
