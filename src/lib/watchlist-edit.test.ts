@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { marketGroupOf } from "./markets";
 import {
   addToPatch,
+  buildAShareInstrument,
   buildFuturesInstrument,
   buildOkxInstrument,
   emptyWatchlistPatch,
   mergeWatchlist,
   removeFromPatch,
   resolveScanUniverse,
+  sanitizeInstrument,
 } from "./watchlist-edit";
 import { WATCHLIST } from "./watchlist";
 
@@ -42,7 +44,7 @@ describe("scan universe", () => {
     const rb = buildFuturesInstrument({ name: "螺纹钢", venue: "SHFE", root: "rb" });
     expect("error" in rb).toBe(false);
     const share = buildFuturesInstrument({ name: "茅台", venue: "SHFE", root: "600519" });
-    expect(share).toEqual({ error: "这像 A 股代码。这里不编股票代码。" });
+    expect(share).toEqual({ error: "这像 A 股代码。A 股请用单独的入口添加，别编成期货根码。" });
     const proxy = buildOkxInstrument("NQ-USDT-SWAP", "crypto", "纳指");
     expect("error" in proxy).toBe(true);
 
@@ -66,5 +68,49 @@ describe("scan universe", () => {
     const defaults = resolveScanUniverse(undefined, ["fut.SS", "nope"]);
     expect(defaults.instruments).toHaveLength(WATCHLIST.length);
     expect(defaults.ids).toEqual(["fut.SS"]);
+  });
+});
+
+describe("A-share codes", () => {
+  it("normalizes bare codes and identifies boards", () => {
+    expect(buildAShareInstrument({ name: "茅台", code: "600519" })).toMatchObject({
+      id: "ash.600519",
+      root: "600519",
+      snapshotContract: "sh600519",
+      venue: "SSE",
+      board: "主板",
+      marketGroup: "a_share",
+    });
+    expect(buildAShareInstrument({ code: "300750" })).toMatchObject({ snapshotContract: "sz300750", board: "创业板" });
+    expect(buildAShareInstrument({ code: "688981" })).toMatchObject({ snapshotContract: "sh688981", board: "科创板" });
+    expect(buildAShareInstrument({ code: "830799" })).toMatchObject({ snapshotContract: "bj830799", board: "北交所" });
+    expect(buildAShareInstrument({ code: "600519" })).toMatchObject({
+      notes: expect.stringContaining("涨跌停 10%"),
+    });
+    const gem = buildAShareInstrument({ code: "300750" });
+    if (!("error" in gem)) expect(gem.notes).toContain("涨跌停 20%");
+  });
+
+  it("rejects mismatched prefixes, unknown segments, and index proxies", () => {
+    expect(buildAShareInstrument({ code: "sh000001" })).toEqual({ error: "这个号段属于 SZ，不要写 SH。" });
+    expect(buildAShareInstrument({ code: "123456" })).toEqual({ error: "号段不认识。沪深用 6/0/3 开头，北交所用 8/4 开头。" });
+    expect(buildAShareInstrument({ code: "60051" })).toEqual({ error: "A 股代码写 6 位数字，或带 sh / sz / bj 前缀。" });
+    expect(buildAShareInstrument({ name: "纳指", code: "600519" })).toEqual({
+      error: "纳指和日经不在可交易市场里，不用别的代码去代替。",
+    });
+  });
+
+  it("survives a localStorage round trip via sanitizeInstrument", () => {
+    const built = buildAShareInstrument({ name: "宁德时代", code: "300750" });
+    if ("error" in built) throw new Error(built.error);
+    expect(sanitizeInstrument(JSON.parse(JSON.stringify(built)))).toMatchObject({
+      id: "ash.300750",
+      snapshotContract: "sz300750",
+      board: "创业板",
+    });
+    const resolved = resolveScanUniverse([built], ["ash.300750"]);
+    expect(resolved.rejected).toBe(0);
+    expect(resolved.ids).toEqual(["ash.300750"]);
+    expect(marketGroupOf(resolved.instruments[0])).toBe("a_share");
   });
 });

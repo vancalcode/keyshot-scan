@@ -1,6 +1,12 @@
 import { lookupOkxSwap } from "@/lib/market/feed";
 import type { MarketGroup } from "@/lib/markets";
-import { buildFuturesInstrument, buildOkxInstrument, normalizeOkxCode, suggestedOkxGroup } from "@/lib/watchlist-edit";
+import {
+  buildAShareInstrument,
+  buildFuturesInstrument,
+  buildOkxInstrument,
+  normalizeOkxCode,
+  suggestedOkxGroup,
+} from "@/lib/watchlist-edit";
 
 export const dynamic = "force-dynamic";
 
@@ -11,11 +17,17 @@ export async function POST(request: Request) {
       name?: string;
       venue?: string;
       root?: string;
+      code?: string;
       instId?: string;
       group?: MarketGroup | null;
     };
     if (body.kind === "futures") {
       const built = buildFuturesInstrument({ name: body.name, venue: body.venue, root: body.root });
+      if ("error" in built) return Response.json({ error: built.error }, { status: 400 });
+      return Response.json({ instrument: built });
+    }
+    if (body.kind === "a_share") {
+      const built = buildAShareInstrument({ name: body.name, code: body.code ?? body.root });
       if ("error" in built) return Response.json({ error: built.error }, { status: 400 });
       return Response.json({ instrument: built });
     }
@@ -35,7 +47,7 @@ export async function POST(request: Request) {
       if ("error" in built) return Response.json({ error: built.error }, { status: 400 });
       return Response.json({ instrument: built, suggestedGroup: suggestedOkxGroup(root) });
     }
-    return Response.json({ error: "选择国内期货或 OKX 永续。" }, { status: 400 });
+    return Response.json({ error: "选择国内期货、A 股或 OKX 永续。" }, { status: 400 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "校验失败";
     return Response.json({ error: message }, { status: 400 });

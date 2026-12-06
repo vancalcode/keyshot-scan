@@ -38,6 +38,9 @@ export const VENUE_LABEL: Record<Venue, string> = {
   INE: "上期能源",
   GFEX: "广期所",
   OKX: "OKX",
+  SSE: "上交所",
+  SZSE: "深交所",
+  BSE: "北交所",
 };
 
 export function columnTone(column: ColumnStatus): string {

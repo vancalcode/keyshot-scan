@@ -3,7 +3,7 @@ import type { Instrument } from "./types";
 /**
  * Final watchlist from design doc section 5. Nothing outside this list is scanned.
  * 沪金 / 沪银 are excluded on purpose; gold and silver are OKX XAU / XAG.
- * 焦炭 and 菜粕 stay off. No Nasdaq or Nikkei proxies, no invented A-share tickers.
+ * 焦炭 and 菜粕 stay off. No Nasdaq or Nikkei proxies. A-shares are added manually only — no invented tickers here.
  */
 export const WATCHLIST: Instrument[] = [
   { id: "fut.JD", name: "鸡蛋", venue: "DCE", kind: "futures", root: "JD", priority: "core", snapshotContract: "JD2701", contractQuality: "main" },
@@ -40,6 +40,7 @@ export function findInstrument(id: string): Instrument | undefined {
 
 export function contractBelongs(instrument: Instrument, code: string): boolean {
   if (instrument.kind === "okx_swap") return code === instrument.okxInstId;
+  if (instrument.kind === "a_share") return code === instrument.snapshotContract;
   if (code === `${instrument.root}0`) return true;
   if (!code.startsWith(instrument.root)) return false;
   return /^\d+$/.test(code.slice(instrument.root.length));

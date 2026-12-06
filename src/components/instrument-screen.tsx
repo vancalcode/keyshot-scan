@@ -9,11 +9,14 @@ import type { InstrumentPageData } from "@/lib/market/present";
 import {
   FEED_RECHECK_MS,
   REFRESH_MS,
+  aShareCaution,
+  aShareInSession,
   feedIsStale,
   formatCountdown,
   formatSessionWhen,
   futuresInSession,
   instrumentRefreshable,
+  nextAShareOpen,
   nextFuturesOpen,
   usSwapCaution,
 } from "@/lib/sessions";
@@ -35,13 +38,23 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
   }, []);
 
   const moment = new Date(now);
-  const group = instrument ? marketGroupOf(instrument) : "futures";
+  const group = initial.marketGroup ?? (instrument ? marketGroupOf(instrument) : "futures");
   const polling = instrument ? instrumentRefreshable(instrument, moment, data.live.quoteAtMs ?? null) : false;
   const stale = data.live.quoteAtMs != null && feedIsStale(data.live.quoteAtMs, now);
   const wait = stale ? FEED_RECHECK_MS : REFRESH_MS;
   const remain = refreshedAt.current + wait - now;
-  const closed = group === "futures" && instrument ? !futuresInSession(instrument.root, moment) : false;
-  const nextOpen = closed && instrument ? nextFuturesOpen(instrument.root, moment) : null;
+  const closed =
+    group === "futures" && instrument
+      ? !futuresInSession(instrument.root, moment)
+      : group === "a_share"
+        ? !aShareInSession(moment)
+        : false;
+  const nextOpen =
+    group === "futures" && instrument
+      ? nextFuturesOpen(instrument.root, moment)
+      : group === "a_share" && closed
+        ? nextAShareOpen(moment)
+        : null;
 
   useEffect(() => {
     if (closed || inflight.current) return;
@@ -87,7 +100,8 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
       : stale
         ? "报价暂停"
         : formatCountdown(remain);
-  const caution = group === "us" ? usSwapCaution(moment) : null;
+  const caution =
+    group === "us" ? usSwapCaution(moment) : group === "a_share" ? aShareCaution(initial.board ?? "主板", moment) : null;
 
   const { prefix: lastPrefix, price: lastPrice, stamp: lastStamp } = splitQuoteLabel(data.live.lastLabel);
 

@@ -4,20 +4,25 @@ import { freshestBar, labelFromBar, quoteLabel } from "./quote";
 import type { Bar } from "./types";
 import {
   FEED_STALE_MS,
+  aShareGroupPlan,
+  aShareInSession,
   feedIsStale,
   formatCountdown,
   futuresGroupPlan,
   futuresInSession,
+  instrumentRefreshable,
+  nextAShareOpen,
   nextFuturesOpen,
   usCashOpen,
 } from "./sessions";
+import { buildAShareInstrument } from "./watchlist-edit";
 import { WATCHLIST } from "./watchlist";
 
 const at = (iso: string) => new Date(iso);
 
 describe("market groups", () => {
-  it("splits the watchlist into futures, US swaps, crypto, and metals", () => {
-    expect(MARKET_GROUPS.map((group) => group.label)).toEqual(["国内期货", "美股", "加密货币", "贵金属"]);
+  it("splits the watchlist into futures, A shares, US swaps, crypto, and metals", () => {
+    expect(MARKET_GROUPS.map((group) => group.label)).toEqual(["国内期货", "A 股", "美股", "加密货币", "贵金属"]);
     expect(instrumentsInGroup("futures")).toHaveLength(17);
     expect(instrumentsInGroup("us").map((item) => item.root)).toEqual(["NVDA", "MSFT", "AAPL", "META", "ORCL"]);
     expect(instrumentsInGroup("crypto").map((item) => item.root)).toEqual(["BTC", "ETH"]);
@@ -119,5 +124,31 @@ describe("OKX session notes and quote clocks", () => {
     const bar = freshestBar({ "1H": [hour], "15m": [quarter] });
     expect(bar?.close).toBe(43652);
     expect(labelFromBar(bar!, at("2026-12-06T02:51:00+08:00"))).toBe("43652 · 02:45");
+  });
+});
+
+describe("A-share sessions", () => {
+  const share = buildAShareInstrument({ name: "宁德时代", code: "300750" });
+  if ("error" in share) throw new Error(share.error);
+  const list = [share];
+
+  it("opens 09:30–11:30 and 13:00–15:00 on weekdays only", () => {
+    expect(aShareInSession(at("2026-12-07T09:29:00+08:00"))).toBe(false);
+    expect(aShareInSession(at("2026-12-07T10:00:00+08:00"))).toBe(true);
+    expect(aShareInSession(at("2026-12-07T12:00:00+08:00"))).toBe(false);
+    expect(aShareInSession(at("2026-12-07T14:00:00+08:00"))).toBe(true);
+    expect(aShareInSession(at("2026-12-07T15:01:00+08:00"))).toBe(false);
+    expect(aShareInSession(at("2026-12-05T10:00:00+08:00"))).toBe(false);
+  });
+
+  it("gates the group and refresh by the same session", () => {
+    const morning = at("2026-12-07T10:00:00+08:00");
+    const lunch = at("2026-12-07T12:00:00+08:00");
+    expect(aShareGroupPlan(morning, list)).toEqual({ open: true, nextLabel: null, ids: ["ash.300750"] });
+    expect(aShareGroupPlan(lunch, list).ids).toEqual([]);
+    expect(aShareGroupPlan(lunch, list).nextLabel).toBe("今天 13:00");
+    expect(nextAShareOpen(lunch)?.toISOString()).toBe(at("2026-12-07T13:00:00+08:00").toISOString());
+    expect(instrumentRefreshable(share, morning, null)).toBe(true);
+    expect(instrumentRefreshable(share, lunch, null)).toBe(false);
   });
 });

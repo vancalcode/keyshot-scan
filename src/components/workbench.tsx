@@ -7,6 +7,7 @@ import { MARKET_GROUPS, instrumentsInGroup, marketGroupOf, type MarketGroup } fr
 import {
   FEED_RECHECK_MS,
   REFRESH_MS,
+  aShareGroupPlan,
   feedIsStale,
   formatCountdown,
   futuresGroupPlan,
@@ -91,6 +92,12 @@ function dueIds(
       if (now - (refreshedAt.futures ?? 0) >= REFRESH_MS) ids.push(...plan.ids);
       continue;
     }
+    if (group.id === "a_share") {
+      const plan = aShareGroupPlan(moment, list);
+      if (!plan.open) continue;
+      if (now - (refreshedAt.a_share ?? 0) >= REFRESH_MS) ids.push(...plan.ids);
+      continue;
+    }
     if (now - (refreshedAt[group.id] ?? 0) >= REFRESH_MS) {
       ids.push(...instrumentsInGroup(group.id, list).map((item) => item.id));
     }
@@ -102,6 +109,7 @@ function openIds(now: number, list: Instrument[]): string[] {
   const moment = new Date(now);
   return [
     ...futuresGroupPlan(moment, list).ids,
+    ...aShareGroupPlan(moment, list).ids,
     ...instrumentsInGroup("us", list).map((item) => item.id),
     ...instrumentsInGroup("crypto", list).map((item) => item.id),
     ...instrumentsInGroup("metals", list).map((item) => item.id),
@@ -188,9 +196,10 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
         const nextHalted = { ...haltedRef.current };
         for (const group of groups) {
           if (group === "futures" && !futuresGroupPlan(new Date(), scanningList).open) continue;
+          if (group === "a_share" && !aShareGroupPlan(new Date(), scanningList).open) continue;
           nextRefreshed[group] = stamped;
           const quotes = incoming.rows.filter((row) => rowGroup(row, scanningList) === group && row.quoteAtMs);
-          if (group !== "futures" && quotes.length > 0 && quotes.every((row) => feedIsStale(row.quoteAtMs ?? null, stamped))) {
+          if (group !== "futures" && group !== "a_share" && quotes.length > 0 && quotes.every((row) => feedIsStale(row.quoteAtMs ?? null, stamped))) {
             nextHalted[group] = stamped + FEED_RECHECK_MS;
           } else {
             delete nextHalted[group];
@@ -282,6 +291,10 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
   function chipText(group: MarketGroup): string {
     if (group === "futures" && !futuresPlan.open) {
       return futuresPlan.nextLabel ? `已收盘 · ${futuresPlan.nextLabel}` : "已收盘";
+    }
+    if (group === "a_share" && !aShareGroupPlan(new Date(), list).open) {
+      const next = aShareGroupPlan(new Date(), list).nextLabel;
+      return next ? `休市 · ${next}` : "休市";
     }
     if ((haltedUntil[group] ?? 0) > now) return "报价暂停";
     if (refreshing && (refreshedAt[group] == null || now - (refreshedAt[group] ?? 0) >= REFRESH_MS - 1000)) {
@@ -502,7 +515,7 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
 
         <footer className="mt-10 border-t border-line pt-4 text-[12.5px] leading-6 text-muted">
           <p>硬规则不能关：至少两个较清晰的等高或等低、流动性清扫、信号 K 收盘确认；等点在通道里不反做。跨周期等点开着，日线 EMA20 方向过滤默认关闭。</p>
-          <p className="mt-1">观察池不含沪金、沪银、焦炭、菜粕、纳指、日经，也不编 A 股代码。个人研究工作台，不是交易建议，不下单。行情来自 OKX 公开接口和新浪期货，可能延迟或缺失。</p>
+          <p className="mt-1">观察池不含沪金、沪银、焦炭、菜粕、纳指、日经。A 股按代码手动加入，不预置也不编价格；T+1 和涨跌停只做提示，不改规则。个人研究工作台，不是交易建议，不下单。行情来自 OKX 公开接口和新浪期货 / A 股，可能延迟或缺失。</p>
           <p className="mt-2">
             K 线组件{" "}
             <a
@@ -669,10 +682,11 @@ function AddInstrumentForm({
   onAdded: (instrument: Instrument) => void;
   onClose: () => void;
 }) {
-  const [kind, setKind] = useState<"futures" | "okx">("futures");
+  const [kind, setKind] = useState<"futures" | "a_share" | "okx">("futures");
   const [name, setName] = useState("");
   const [venue, setVenue] = useState("SHFE");
   const [root, setRoot] = useState("");
+  const [aShareCode, setAShareCode] = useState("");
   const [instId, setInstId] = useState("");
   const [group, setGroup] = useState<MarketGroup | "">("");
   const [error, setError] = useState<string | null>(null);
@@ -685,7 +699,13 @@ function AddInstrumentForm({
       const response = await fetch("/api/instruments/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(kind === "futures" ? { kind, name, venue, root } : { kind, name, instId, group: group || null }),
+        body: JSON.stringify(
+          kind === "futures"
+            ? { kind, name, venue, root }
+            : kind === "a_share"
+              ? { kind, name, code: aShareCode }
+              : { kind, name, instId, group: group || null },
+        ),
       });
       const payload = (await response.json()) as { instrument?: Instrument; error?: string };
       if (!response.ok || !payload.instrument) throw new Error(payload.error ?? "没有加入");
@@ -726,6 +746,15 @@ function AddInstrumentForm({
         >
           OKX 永续
         </button>
+        <button
+          type="button"
+          onClick={() => setKind("a_share")}
+          className={`rounded-lg border px-3 py-1.5 text-[13px] transition-colors ${
+            kind === "a_share" ? "border-ink bg-ink text-paper" : "border-line text-muted hover:text-ink"
+          }`}
+        >
+          A 股
+        </button>
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label className="text-[12px] text-muted">
@@ -734,7 +763,7 @@ function AddInstrumentForm({
             value={name}
             onChange={(event) => setName(event.target.value)}
             className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
-            placeholder={kind === "futures" ? "螺纹钢" : "SOL"}
+            placeholder={kind === "futures" ? "螺纹钢" : kind === "a_share" ? "贵州茅台" : "SOL"}
           />
         </label>
         {kind === "futures" ? (
@@ -763,6 +792,16 @@ function AddInstrumentForm({
               />
             </label>
           </>
+        ) : kind === "a_share" ? (
+          <label className="text-[12px] text-muted sm:col-span-2">
+            A 股代码
+            <input
+              value={aShareCode}
+              onChange={(event) => setAShareCode(event.target.value)}
+              className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
+              placeholder="600519 或 sh688981"
+            />
+          </label>
         ) : (
           <>
             <label className="text-[12px] text-muted">
@@ -792,8 +831,12 @@ function AddInstrumentForm({
       </div>
       {kind === "futures" ? (
         <p className="mt-3 text-[12px] leading-5 text-muted">没单独记下夜盘的根码，自动刷新只在工作日 09:00–15:00。主力月仍按成交量找，找不到就用连续合约。</p>
+      ) : kind === "a_share" ? (
+        <p className="mt-3 text-[12px] leading-5 text-muted">
+          支持沪深和北交所：6 开头上交所、0/3 开头深交所、8/4 开头北交所。创业板 300/301 与科创板 688/689 涨跌停 20%，主板 10%、北交所 30%。只做提示，不改硬规则；T+1 当日不能平。
+        </p>
       ) : (
-        <p className="mt-3 text-[12px] leading-5 text-muted">BTC、ETH、XAU、XAG 和现有美股会自己归类。其余的要选分组。纳指、日经和 A 股代码不会加入。</p>
+        <p className="mt-3 text-[12px] leading-5 text-muted">BTC、ETH、XAU、XAG 和现有美股会自己归类。其余的要选分组。纳指和日经不会加入。</p>
       )}
       {error ? <p className="mt-3 text-[13px] text-up">{error}</p> : null}
       <button

@@ -49,6 +49,77 @@ export function parseSinaHq(text: string): HqQuote[] {
   return quotes;
 }
 
+/** Sina A-share quotes: 0 name, 1 open, 2 prev close, 3 last, 4 high, 5 low, 8 volume, 30 date, 31 clock. */
+export function parseAShareHq(text: string): HqQuote[] {
+  const quotes: HqQuote[] = [];
+  const hqRe = /hq_str_((?:sh|sz|bj)\d{6})="([^"]*)"/g;
+  for (const match of text.matchAll(hqRe)) {
+    const code = match[1];
+    const payload = match[2];
+    if (!payload) {
+      quotes.push({ code, name: "", open: 0, high: 0, low: 0, last: 0, volume: 0, oi: 0, tradeDate: "", clock: "", empty: true });
+      continue;
+    }
+    const fields = payload.split(",");
+    const last = Number(fields[3] ?? 0);
+    const tradeDate = fields[30] ?? "";
+    const clock = fields[31] ?? "";
+    // BJ quotes can come back all-zero; never turn that into a tradable price.
+    if (!(last > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(tradeDate) || !/^\d{2}:\d{2}:\d{2}$/.test(clock)) {
+      quotes.push({ code, name: "", open: 0, high: 0, low: 0, last: 0, volume: 0, oi: 0, tradeDate: "", clock: "", empty: true });
+      continue;
+    }
+    quotes.push({
+      code,
+      name: fields[0] ?? "",
+      open: Number(fields[1] ?? 0) || 0,
+      high: Number(fields[4] ?? 0) || 0,
+      low: Number(fields[5] ?? 0) || 0,
+      last,
+      volume: Number(fields[8] ?? 0) || 0,
+      oi: 0,
+      tradeDate,
+      clock,
+      empty: false,
+    });
+  }
+  return quotes;
+}
+
+interface AShareK {
+  day?: string;
+  open?: string;
+  high?: string;
+  low?: string;
+  close?: string;
+  volume?: string;
+}
+
+/** Sina CN_MarketData K-line rows use long field names; map them onto SinaK. */
+export function parseAShareKLine(text: string): SinaK[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const rows: SinaK[] = [];
+  for (const item of parsed as AShareK[]) {
+    if (!item?.day) continue;
+    const day = item.day.replace("T", " ").trim();
+    rows.push({
+      d: day === "0000-00-00 00:00:00" ? undefined : day.endsWith(" 00:00:00") ? day.slice(0, 10) : day,
+      o: item.open,
+      h: item.high,
+      l: item.low,
+      c: item.close,
+      v: item.volume,
+    });
+  }
+  return rows;
+}
+
 export function pickMain(quotes: HqQuote[]): HqQuote | null {
   const live = quotes.filter((quote) => !quote.empty && (quote.volume > 0 || quote.oi > 0 || quote.last > 0));
   if (live.length === 0) return null;

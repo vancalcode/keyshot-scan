@@ -1,11 +1,12 @@
-import type { Instrument } from "./types";
+import type { Instrument, MarketGroup } from "./types";
 import { WATCHLIST } from "./watchlist";
 
-/** Top-level board groups. OKX is split; XAU/XAG are not stocks or crypto. */
-export type MarketGroup = "futures" | "us" | "crypto" | "metals";
+export type { MarketGroup } from "./types";
 
+/** Top-level board groups. OKX is split; XAU/XAG are not stocks or crypto. */
 export const MARKET_GROUPS: { id: MarketGroup; label: string }[] = [
   { id: "futures", label: "国内期货" },
+  { id: "a_share", label: "A 股" },
   { id: "us", label: "美股" },
   { id: "crypto", label: "加密货币" },
   { id: "metals", label: "贵金属" },
@@ -14,6 +15,7 @@ export const MARKET_GROUPS: { id: MarketGroup; label: string }[] = [
 export function marketGroupOf(
   instrument: Pick<Instrument, "kind" | "root" | "relatedGroup" | "marketGroup">,
 ): MarketGroup {
+  if (instrument.kind === "a_share") return "a_share";
   if (instrument.kind === "futures") return "futures";
   if (instrument.marketGroup === "us" || instrument.marketGroup === "crypto" || instrument.marketGroup === "metals") {
     return instrument.marketGroup;

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { withConfig } from "../config";
 import { atr, ema } from "../indicators";
 import type { Bar, Instrument } from "../types";
+import { buildAShareInstrument } from "../watchlist-edit";
 import { analyzeInstrument } from "./analyze";
 import { computeBias } from "./bias";
 import { channelConflicts, scanTimeframe } from "./structure";
@@ -267,5 +268,20 @@ describe("cross-timeframe equal levels", () => {
     });
     expect(far.primary?.eqDiscovery).not.toBe("xtf_map");
     expect(far.primary?.xtfConfirmed).not.toBe(true);
+  });
+});
+
+describe("A-share risk notes", () => {
+  it("keeps the same hard-signal engine and adds board-specific T+1 notes", () => {
+    const built = buildAShareInstrument({ name: "宁德时代", code: "300750" });
+    if ("error" in built) throw new Error(built.error);
+    const input = { ...ssInput(), instrument: built, contract: "sz300750" };
+    const result = analyzeInstrument(input);
+    expect(result.column).toBe("HARD_SIGNAL");
+    expect(result.primary?.eqPrice).toBeGreaterThan(13760);
+    expect(result.nextAction).toContain("T+1 当日不能平");
+    expect(result.nextAction).toContain("创业板涨跌停 20%");
+    expect(result.tags).toContain("创业板 · 20% 涨跌停");
+    expect(result.tags).toContain("T+1 不能当日平");
   });
 });

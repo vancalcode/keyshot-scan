@@ -10,7 +10,9 @@ export type ColumnStatus =
 export type Side = "long" | "short";
 export type EqualSide = "high" | "low";
 export type Timeframe = "1d" | "4H" | "1H" | "60m" | "15m" | "5m";
-export type Venue = "DCE" | "SHFE" | "CZCE" | "INE" | "GFEX" | "OKX";
+export type Venue = "DCE" | "SHFE" | "CZCE" | "INE" | "GFEX" | "OKX" | "SSE" | "SZSE" | "BSE";
+export type MarketGroup = "futures" | "a_share" | "us" | "crypto" | "metals";
+export type AShareBoard = "主板" | "创业板" | "科创板" | "北交所";
 export type BiasDirection = "bull" | "bear" | "neutral" | "unknown" | "off";
 export type BiasMode = "ema20_slope" | "ema_stack";
 export type DataOrigin = "snapshot" | "live";
@@ -28,17 +30,19 @@ export interface Instrument {
   id: string;
   name: string;
   venue: Venue;
-  kind: "futures" | "okx_swap";
+  kind: "futures" | "okx_swap" | "a_share";
   root: string;
   priority: "core" | "conditional" | "user_override";
   relatedGroup?: string;
   notes?: string;
+  /** A-share board, used only for display/risk notes. */
+  board?: AShareBoard;
   /** Snapshot-time contract. Live scans may replace it. */
   snapshotContract: string;
   contractQuality: "main" | "degraded";
   okxInstId?: string;
-  /** Set on user-added OKX names so the board group is explicit. */
-  marketGroup?: "futures" | "us" | "crypto" | "metals";
+  /** Set on user-added instruments so the board group is explicit. */
+  marketGroup?: MarketGroup;
 }
 
 export interface Bar {
@@ -174,7 +178,8 @@ export interface WorkbenchRow {
   lastLabel: string;
   /** Exchange timestamp of the displayed quote, when we have one. */
   quoteAtMs?: number;
-  marketGroup?: "futures" | "us" | "crypto" | "metals";
+  marketGroup?: MarketGroup;
+  board?: AShareBoard;
   tags: string[];
   priority: Instrument["priority"];
   relatedGroup?: string;

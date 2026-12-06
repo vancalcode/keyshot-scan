@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { monthCodes, parseOkxCandles, parseSinaHq, parseSinaJsonp, pickMain, sinaToBars, type SinaK } from "./parse";
+import {
+  monthCodes,
+  parseAShareHq,
+  parseAShareKLine,
+  parseOkxCandles,
+  parseSinaHq,
+  parseSinaJsonp,
+  pickMain,
+  sinaToBars,
+  type SinaK,
+} from "./parse";
 
 describe("Sina and OKX parsers", () => {
   it("reads the first-round hq field positions", () => {
@@ -56,5 +66,37 @@ describe("Sina and OKX parsers", () => {
   it("builds YYMM and CZCE YMM candidates", () => {
     expect(monthCodes(2026, 12, 1, "yymm")).toEqual(["2612", "2701"]);
     expect(monthCodes(2026, 12, 1, "ymm")).toEqual(["612", "701"]);
+  });
+});
+
+describe("A-share parsers", () => {
+  const quoteText = (last: string) => {
+    const fields = Array.from({ length: 32 }, () => "0");
+    fields[0] = "测试股票";
+    fields[3] = last;
+    fields[30] = "2026-12-04";
+    fields[31] = "15:00:00";
+    return `var hq_str_sh600519="${fields.join(",")}";\nvar hq_str_bj830799="${fields.map((f, i) => (i === 3 ? "0" : f)).join(",")}";`;
+  };
+
+  it("reads A-share quotes and treats all-zero BJ quotes as empty", () => {
+    const quotes = parseAShareHq(quoteText("1513.00"));
+    expect(quotes[0]).toMatchObject({ code: "sh600519", last: 1513, tradeDate: "2026-12-04", clock: "15:00:00", empty: false });
+    expect(quotes[1]).toMatchObject({ code: "bj830799", empty: true, last: 0 });
+  });
+
+  it("maps A-share K-line fields and strips a midnight stamp from daily bars", () => {
+    const body = JSON.stringify([
+      { day: "2026-12-04 15:00:00", open: "1", high: "2", low: "0.5", close: "1.5", volume: "100" },
+      { day: "2026-12-03 00:00:00", open: "1", high: "2", low: "0.5", close: "1.4", volume: "200" },
+      { day: "2026-12-04 00:00:00", open: "1", high: "2", low: "0.5", close: "1.6", volume: "300" },
+    ]);
+    const rows = parseAShareKLine(body);
+    expect(rows.map((row) => row.d)).toEqual(["2026-12-04 15:00:00", "2026-12-03", "2026-12-04"]);
+    const now = new Date("2026-12-04T16:00:00+08:00");
+    expect(sinaToBars([rows[0]], "sh600519", "60m", now)[0].confirm).toBe(true);
+    const daily = sinaToBars(rows.slice(1), "sh600519", "1d", now);
+    expect(daily.map((bar) => bar.confirm)).toEqual([true, false]);
+    expect(parseAShareKLine("not json")).toEqual([]);
   });
 });

@@ -3,7 +3,17 @@ import type { TickQuote } from "../quote";
 import { usCashOpen } from "../sessions";
 import { shanghaiDateParts } from "../time";
 import type { Bar, Instrument, Timeframe } from "../types";
-import { monthCodes, parseOkxCandles, parseSinaHq, parseSinaJsonp, pickMain, sinaToBars, type HqQuote } from "./parse";
+import {
+  monthCodes,
+  parseAShareHq,
+  parseAShareKLine,
+  parseOkxCandles,
+  parseSinaHq,
+  parseSinaJsonp,
+  pickMain,
+  sinaToBars,
+  type HqQuote,
+} from "./parse";
 
 const UA = "Mozilla/5.0 (compatible; keyshotvv-workbench/1.0)";
 
@@ -79,7 +89,33 @@ export async function fetchHq(codes: string[]): Promise<HqQuote[]> {
   return quotes;
 }
 
+export async function fetchAShareHq(codes: string[]): Promise<HqQuote[]> {
+  const quotes: HqQuote[] = [];
+  for (let i = 0; i < codes.length; i += 30) {
+    const batch = codes.slice(i, i + 30);
+    const url = `https://hq.sinajs.cn/list=${batch.join(",")}`;
+    const text = await withRetry(() =>
+      readText(url, { Referer: "https://finance.sina.com.cn", "User-Agent": UA }, 8000, "gbk"),
+    );
+    quotes.push(...parseAShareHq(text));
+  }
+  return quotes;
+}
+
+async function fetchAShareKLine(
+  code: string,
+  scale: "240" | "60" | "15" | "5",
+  tf: Timeframe,
+  now: Date,
+  limit: number,
+): Promise<Bar[]> {
+  const url = `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=${encodeURIComponent(code)}&scale=${scale}&ma=no&datalen=${limit}`;
+  const text = await withRetry(() => readText(url, { Referer: "https://finance.sina.com.cn", "User-Agent": UA }, 12000), 2);
+  return sinaToBars(parseAShareKLine(text), code, tf, now);
+}
+
 export function candidateCodes(instrument: Instrument, now: Date): string[] {
+  if (instrument.kind === "a_share") return [instrument.snapshotContract];
   if (instrument.kind !== "futures") return [];
   const { year, month } = shanghaiDateParts(now);
   const codes = monthCodes(year, month, 8, "yymm").map((code) => `${instrument.root}${code}`);
@@ -97,6 +133,9 @@ export function contractFromQuotes(
   if (instrument.kind === "okx_swap") {
     return { code: instrument.okxInstId ?? instrument.snapshotContract, quality: "main", note: "OKX 永续，公开行情" };
   }
+  if (instrument.kind === "a_share") {
+    return { code: instrument.snapshotContract, quality: "main", note: "A 股按代码直取，没有换月" };
+  }
   const wanted = new Set(codes);
   const main = pickMain(quotes.filter((quote) => wanted.has(quote.code)));
   if (main) return { code: main.code, quality: "main", note: `按成交量选主力，成交量 ${main.volume || "—"}` };
@@ -107,7 +146,7 @@ export async function resolveContract(
   instrument: Instrument,
   now: Date,
 ): Promise<{ code: string; quality: "main" | "degraded"; note: string }> {
-  if (instrument.kind === "okx_swap") return contractFromQuotes(instrument, [], []);
+  if (instrument.kind === "okx_swap" || instrument.kind === "a_share") return contractFromQuotes(instrument, [], []);
   const codes = candidateCodes(instrument, now);
   try {
     const quotes = await fetchHq(codes);
@@ -152,7 +191,16 @@ export async function fetchBars(
   const barsByTf: Partial<Record<Timeframe, Bar[]>> = {};
 
   const jobs: { tf: Timeframe; run: () => Promise<Bar[]> }[] = [];
-  if (instrument.kind === "okx_swap") {
+  if (instrument.kind === "a_share") {
+    const code = instrument.snapshotContract;
+    jobs.push(
+      { tf: "1d", run: () => fetchAShareKLine(code, "240", "1d", now, cfg.okxBarsLimit) },
+      { tf: "60m", run: () => fetchAShareKLine(code, "60", "60m", now, cfg.okxBarsLimit) },
+      { tf: "15m", run: () => fetchAShareKLine(code, "15", "15m", now, cfg.okxBarsLimit) },
+      { tf: "5m", run: () => fetchAShareKLine(code, "5", "5m", now, cfg.okxBarsLimit) },
+    );
+    notes.push(`新浪 A 股公开 K 线 ${code}。日线用 scale=240，信号只用已收盘 K。${instrument.notes ?? ""}`);
+  } else if (instrument.kind === "okx_swap") {
     const id = instrument.okxInstId ?? contract;
     jobs.push(
       { tf: "1d", run: () => fetchOkx(id, cfg.okxDailyBarParam, "1d", cfg.okxBarsLimit) },

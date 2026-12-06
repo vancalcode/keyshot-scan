@@ -1,3 +1,4 @@
+import { aShareRiskNote, boardOfAShare, normalizeAShareCode, venueOfAShare } from "./ashare";
 import type { MarketGroup } from "./markets";
 import type { Instrument, Venue } from "./types";
 import { WATCHLIST } from "./watchlist";
@@ -29,15 +30,18 @@ export function emptyWatchlistPatch(): WatchlistPatch {
   return { removedIds: [], added: [] };
 }
 
-/** Refuse A-share codes and Nasdaq/Nikkei stand-ins. Does not invent a substitute. */
-export function refusalReason(input: { name?: string; root?: string; instId?: string }): string | null {
+/** Refuse A-share codes in futures/OKX forms, plus Nasdaq/Nikkei stand-ins. */
+export function refusalReason(
+  input: { name?: string; root?: string; instId?: string },
+  allowAShare = false,
+): string | null {
   const blob = `${input.name ?? ""} ${input.root ?? ""} ${input.instId ?? ""}`.toLowerCase();
   if (/纳指|日经|nasdaq|nikkei/.test(blob)) {
     return "纳指和日经不在可交易市场里，不用别的代码去代替。";
   }
   const root = (input.root ?? "").trim();
-  if (/^\d{6}(\.(sh|sz))?$/i.test(root) || /^(sh|sz)\d{6}$/i.test(root)) {
-    return "这像 A 股代码。这里不编股票代码。";
+  if (!allowAShare && (/^\d{6}$/.test(root) || /^(sh|sz|bj)\d{6}$/i.test(root))) {
+    return "这像 A 股代码。A 股请用单独的入口添加，别编成期货根码。";
   }
   const symbol = (input.root ?? input.instId?.split("-")[0] ?? "").toUpperCase();
   if (PROXY_ROOTS.has(symbol)) {
@@ -78,6 +82,31 @@ export function buildFuturesInstrument(input: {
     contractQuality: "degraded",
     notes: "用户添加",
     marketGroup: "futures",
+  };
+}
+
+export function buildAShareInstrument(input: { name?: string; code?: string }): Instrument | { error: string } {
+  const refused = refusalReason({ name: input.name, root: input.code }, true);
+  if (refused) return { error: refused };
+  const code = normalizeAShareCode(input.code ?? "");
+  if (typeof code !== "string") return { error: code.error };
+  const digits = code.slice(2);
+  const board = boardOfAShare(code);
+  const name = (input.name ?? "").trim().slice(0, 40) || digits;
+  const known = WATCHLIST.find((item) => item.id === `ash.${digits}`);
+  if (known) return known;
+  return {
+    id: `ash.${digits}`,
+    name,
+    venue: venueOfAShare(code),
+    kind: "a_share",
+    root: digits,
+    priority: "core",
+    snapshotContract: code,
+    contractQuality: "main",
+    marketGroup: "a_share",
+    board,
+    notes: aShareRiskNote(board),
   };
 }
 
@@ -127,6 +156,10 @@ export function sanitizeInstrument(raw: unknown): Instrument | null {
   }
   if (item.kind === "futures") {
     const built = buildFuturesInstrument({ name: item.name, venue: item.venue, root: item.root });
+    return "error" in built ? null : built;
+  }
+  if (item.kind === "a_share") {
+    const built = buildAShareInstrument({ name: item.name, code: item.snapshotContract || item.root });
     return "error" in built ? null : built;
   }
   if (item.kind === "okx_swap" && typeof item.okxInstId === "string") {

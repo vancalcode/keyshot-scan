@@ -1,6 +1,7 @@
+import { aSharePriceLimit } from "./ashare";
 import { marketGroupOf, type MarketGroup } from "./markets";
 import { shanghaiDateParts } from "./time";
-import type { Instrument } from "./types";
+import type { AShareBoard, Instrument } from "./types";
 import { WATCHLIST } from "./watchlist";
 
 /** Usual domestic sessions. Not an exchange holiday calendar. Lunch and the morning break stay inside the day window so a 5-minute poll does not stop. */
@@ -130,6 +131,48 @@ export function futuresGroupPlan(
   return { open: false, nextLabel: next ? formatSessionWhen(next, now) : null, ids: [] };
 }
 
+/** A-share cash session: 09:30–11:30, 13:00–15:00 Asia/Shanghai. No night session. */
+export function aShareInSession(now: Date): boolean {
+  const { weekday, minutes } = shanghaiClock(now);
+  if (weekday < 1 || weekday > 5) return false;
+  return (minutes >= 9 * 60 + 30 && minutes < 11 * 60 + 30) || (minutes >= 13 * 60 && minutes < 15 * 60);
+}
+
+export function nextAShareOpen(now: Date): Date | null {
+  if (aShareInSession(now)) return null;
+  let best: Date | null = null;
+  for (let offset = 0; offset <= 8; offset++) {
+    const day = new Date(now.getTime() + offset * 86_400_000);
+    const clock = shanghaiClock(day);
+    if (clock.weekday < 1 || clock.weekday > 5) continue;
+    for (const [hour, minute] of [[9, 30], [13, 0]] as const) {
+      const start = wall(clock.year, clock.month, clock.day, hour, minute);
+      if (start.getTime() <= now.getTime()) continue;
+      if (!aShareInSession(start)) continue;
+      if (!best || start.getTime() < best.getTime()) best = start;
+    }
+  }
+  return best;
+}
+
+export function aShareGroupPlan(
+  now: Date,
+  list: Instrument[] = WATCHLIST,
+): { open: boolean; nextLabel: string | null; ids: string[] } {
+  const shares = list.filter((item) => item.kind === "a_share");
+  if (shares.length === 0) return { open: false, nextLabel: null, ids: [] };
+  if (aShareInSession(now)) return { open: true, nextLabel: null, ids: shares.map((item) => item.id) };
+  const next = nextAShareOpen(now);
+  return { open: false, nextLabel: next ? formatSessionWhen(next, now) : null, ids: [] };
+}
+
+export function aShareCaution(board: AShareBoard, now: Date): string | null {
+  const limit = aSharePriceLimit(board);
+  const st = board === "主板" ? "，ST 为 5%" : "";
+  const rule = `${board}涨跌停 ${limit}%${st}；T+1 当日不能平，涨跌停会让止损失效。`;
+  return aShareInSession(now) ? rule : `${rule} 现在不是 A 股交易时段。`;
+}
+
 export function usCashOpen(now: Date): boolean {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
@@ -163,12 +206,14 @@ export function feedIsStale(quoteAtMs: number | null, nowMs: number): boolean {
 
 export function groupScanIds(group: MarketGroup, now: Date, list: Instrument[] = WATCHLIST): string[] {
   if (group === "futures") return futuresGroupPlan(now, list).ids;
+  if (group === "a_share") return aShareGroupPlan(now, list).ids;
   return list.filter((item) => marketGroupOf(item) === group).map((item) => item.id);
 }
 
 export function instrumentRefreshable(instrument: Instrument, now: Date, quoteAtMs: number | null): boolean {
   const group = marketGroupOf(instrument);
   if (group === "futures") return futuresInSession(instrument.root, now);
+  if (group === "a_share") return aShareInSession(now);
   if (quoteAtMs != null && feedIsStale(quoteAtMs, now.getTime())) return false;
   return true;
 }

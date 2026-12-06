@@ -4,11 +4,20 @@ import { COLUMN_LABEL, VENUE_LABEL } from "../format";
 import { marketGroupOf } from "../markets";
 import { labelFromHq, labelFromTicker, type TickQuote } from "../quote";
 import { formatShanghai } from "../time";
-import type { BoardSnapshot, Candle, ChartLevels, ColumnStatus, Instrument, WorkbenchRow } from "../types";
+import type {
+  AShareBoard,
+  BoardSnapshot,
+  Candle,
+  ChartLevels,
+  ColumnStatus,
+  Instrument,
+  MarketGroup,
+  WorkbenchRow,
+} from "../types";
 import { DOCUMENTED_LEVELS, documentedStillValid } from "../documented";
 import { snapshotRow } from "../snapshot";
 import { contractBelongs, findInstrument, WATCHLIST } from "../watchlist";
-import { candidateCodes, contractFromQuotes, fetchBars, fetchHq, fetchOkxTickers } from "./feed";
+import { candidateCodes, contractFromQuotes, fetchAShareHq, fetchBars, fetchHq, fetchOkxTickers } from "./feed";
 import type { HqQuote } from "./parse";
 
 const COLUMN_RANK: Record<ColumnStatus, number> = {
@@ -40,6 +49,7 @@ export function analysisToRow(
     nextAction: analysis.nextAction,
     lastLabel: analysis.lastLabel,
     marketGroup: marketGroupOf(instrument),
+    board: instrument.board,
     tags: [
       ...analysis.tags,
       ...(quality === "degraded" ? ["连续合约"] : []),
@@ -60,22 +70,32 @@ function applyLiveQuote(
   instrument: Instrument,
   contract: string,
   quotes: HqQuote[],
+  aShareQuotes: HqQuote[],
   tickers: Map<string, TickQuote>,
   now: Date,
-): void {
+): boolean {
   if (instrument.kind === "okx_swap") {
     const tick = tickers.get(instrument.okxInstId ?? "");
     const labeled = tick ? labelFromTicker(tick, now) : null;
-    if (!labeled) return;
+    if (!labeled) return false;
     row.lastLabel = labeled.label;
     row.quoteAtMs = labeled.atMs;
-    return;
+    return true;
+  }
+  if (instrument.kind === "a_share") {
+    const quote = aShareQuotes.find((item) => item.code === contract && !item.empty);
+    const labeled = quote ? labelFromHq(quote, now) : null;
+    if (!labeled) return false;
+    row.lastLabel = labeled.label;
+    row.quoteAtMs = labeled.atMs;
+    return true;
   }
   const quote = quotes.find((item) => item.code === contract && !item.empty);
   const labeled = quote ? labelFromHq(quote, now) : null;
-  if (!labeled) return;
+  if (!labeled) return false;
   row.lastLabel = labeled.label;
   row.quoteAtMs = labeled.atMs;
+  return true;
 }
 
 async function scanOne(
@@ -83,6 +103,7 @@ async function scanOne(
   now: Date,
   resolved: { code: string; quality: "main" | "degraded"; note: string },
   quotes: HqQuote[],
+  aShareQuotes: HqQuote[],
   tickers: Map<string, TickQuote>,
 ): Promise<{ row: WorkbenchRow; score: number }> {
   const feed = await fetchBars(instrument, resolved.code, now);
@@ -95,7 +116,19 @@ async function scanOne(
   });
   const source = [resolved.note, ...feed.notes].join(" ");
   const row = analysisToRow(instrument, resolved.code, resolved.quality, analysis, source);
-  applyLiveQuote(row, instrument, resolved.code, quotes, tickers, now);
+  const quoted = applyLiveQuote(row, instrument, resolved.code, quotes, aShareQuotes, tickers, now);
+  if (instrument.kind === "a_share" && !quoted) {
+    row.column = "NO_DATA";
+    row.side = null;
+    row.sideLabel = "—";
+    row.summary = "A 股没有拿到有效报价，不把旧 K 线当成这次的实时信号";
+    row.lastLabel = "—";
+    row.quoteAtMs = undefined;
+    row.nextAction = "等报价恢复后再扫";
+    row.invalidate = "—";
+    row.tags = [...row.tags, "无实时报价"];
+    row.error = "A 股实时报价为空";
+  }
   return { row, score: analysis.score };
 }
 
@@ -123,7 +156,7 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
   for (const instrument of selected) {
     const codes = candidateCodes(instrument, now);
     codeMap.set(instrument.id, codes);
-    allCodes.push(...codes);
+    if (instrument.kind === "futures") allCodes.push(...codes);
   }
   let tickers = new Map<string, TickQuote>();
   const okxIds = selected.flatMap((item) => (item.okxInstId ? [item.okxInstId] : []));
@@ -141,6 +174,16 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
   } catch (error) {
     const message = error instanceof Error ? error.message : "主力列表失败";
     errors.push(`主力列表没有拉到（${message}），期货沿用快照合约`);
+  }
+  let aShareQuotes: Awaited<ReturnType<typeof fetchAShareHq>> = [];
+  const aShareCodes = selected.filter((item) => item.kind === "a_share").map((item) => item.snapshotContract);
+  if (aShareCodes.length > 0) {
+    try {
+      aShareQuotes = await fetchAShareHq([...new Set(aShareCodes)]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "A 股报价失败";
+      errors.push(`A 股最新价没有拉到（${message}），这批 A 股标 NO_DATA 而不是用旧 K 线补价`);
+    }
   }
   const resolvedFor = (instrument: Instrument) => {
     if (quotes.length === 0 && instrument.kind === "futures") {
@@ -194,7 +237,7 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
         continue;
       }
       try {
-        items.push(await scanOne(instrument, now, resolvedFor(instrument), quotes, tickers));
+        items.push(await scanOne(instrument, now, resolvedFor(instrument), quotes, aShareQuotes, tickers));
       } catch (error) {
         const message = error instanceof Error ? error.message : "扫描失败";
         errors.push(`${instrument.name}：${message}`);
@@ -236,7 +279,7 @@ export async function runScan(now = new Date(), ids?: string[], universe: Instru
     title: "刚刚的公开行情",
     cutoffNote: ids
       ? "这次只拉取开市或仍在报价的品种。未开市的国内期货沿用上一次结果，不编新价格。信号仍只用已收盘 K。"
-      : "实时拉取。国内期货按交易时段，加密货币全天，贵金属和美股永续看 OKX 是否还在报价。信号只用已收盘 K。",
+      : "实时拉取。国内期货按夜盘时段，A 股按 09:30–11:30 / 13:00–15:00，加密货币全天，贵金属和美股永续看 OKX 是否还在报价。信号只用已收盘 K。",
     rows: items.map((item) => item.row),
     errors,
   };
@@ -246,6 +289,8 @@ export interface InstrumentPageData {
   id: string;
   symbol: string;
   contract: string;
+  marketGroup: MarketGroup;
+  board?: AShareBoard;
   venueLabel: string;
   priorityNote: string;
   snapshot: WorkbenchRow;
@@ -362,6 +407,7 @@ export async function loadInstrumentPage(
   if (show5m) timeframes.push({ id: "5m", label: "5分钟" });
   let lastLabel = analysis.lastLabel;
   let quoteAtMs: number | undefined;
+  let aShareQuoteMissing = false;
   try {
     if (instrument.kind === "okx_swap" && instrument.okxInstId) {
       const tickers = await fetchOkxTickers([instrument.okxInstId]);
@@ -369,6 +415,16 @@ export async function loadInstrumentPage(
       if (labeled) {
         lastLabel = labeled.label;
         quoteAtMs = labeled.atMs;
+      }
+    } else if (instrument.kind === "a_share") {
+      const quotes = await fetchAShareHq([contract]);
+      const quote = quotes.find((item) => item.code === contract && !item.empty);
+      const labeled = quote ? labelFromHq(quote, now) : null;
+      if (labeled) {
+        lastLabel = labeled.label;
+        quoteAtMs = labeled.atMs;
+      } else {
+        aShareQuoteMissing = true;
       }
     } else {
       const quotes = await fetchHq([contract]);
@@ -383,23 +439,31 @@ export async function loadInstrumentPage(
     // Keep the freshest bar label. Do not invent a clock.
   }
   const contractNote =
-    quality === "degraded"
-      ? `${contract} 是连续合约，不是可交易月码。`
-      : contract === instrument.snapshotContract
+    instrument.kind === "a_share"
+      ? `${contract} 按代码直取，没有换月。${instrument.notes ?? ""}`
+      : quality === "degraded"
+        ? `${contract} 是连续合约，不是可交易月码。`
+        : contract === instrument.snapshotContract
         ? `合约沿用 ${formatShanghai(new Date("2026-12-05T17:37:00+08:00"), false)} 快照里的 ${contract}。重新扫描会按成交量再确认主力。`
         : `合约 ${contract} 来自这次扫描的主力发现。`;
+  const liveColumn = aShareQuoteMissing ? "NO_DATA" : analysis.column;
+  const liveWarnings = aShareQuoteMissing
+    ? [...analysis.warnings, "A 股实时报价为空，旧 K 线不算这次的实时信号"]
+    : analysis.warnings;
   return {
     id,
     symbol: instrument.name,
     contract,
+    marketGroup: marketGroupOf(instrument),
+    board: instrument.board,
     venueLabel: VENUE_LABEL[instrument.venue],
     priorityNote: instrument.notes ?? "",
     snapshot: seed,
     live: {
-      column: analysis.column,
-      columnLabel: COLUMN_LABEL[analysis.column],
-      summary: analysis.summary,
-      invalidate: analysis.invalidate,
+      column: liveColumn,
+      columnLabel: COLUMN_LABEL[liveColumn],
+      summary: aShareQuoteMissing ? "A 股没有拿到有效报价，不把旧 K 线当成这次的实时信号" : analysis.summary,
+      invalidate: aShareQuoteMissing ? "—" : analysis.invalidate,
       nextAction: analysis.nextAction,
       sideLabel: analysis.sideLabel,
       layer: analysis.layer,
@@ -407,9 +471,9 @@ export async function loadInstrumentPage(
       biasNote: analysis.biasNote,
       lastLabel,
       quoteAtMs,
-      warnings: analysis.warnings,
+      warnings: liveWarnings,
       sourceNote: [...feed.notes, contractNote].join(" "),
-      agree: analysis.column === seed.column,
+      agree: liveColumn === seed.column,
     },
     levels,
     candles,

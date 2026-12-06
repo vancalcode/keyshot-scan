@@ -1,3 +1,4 @@
+import { aSharePriceLimit } from "../ashare";
 import type { ScanConfig } from "../config";
 import { DEFAULT_CONFIG, LAYER_WEIGHT } from "../config";
 import { shanghaiToUtcMs } from "../time";
@@ -208,9 +209,13 @@ function summaryFor(column: ColumnStatus, setup: Setup | null, singleSwing: bool
   return singleSwing ? "近端只有单个摆动，等高或等低还没成双" : "近端没有清晰的双等点";
 }
 
-function nextFor(column: ColumnStatus, kind: Instrument["kind"]): string {
+function nextFor(column: ColumnStatus, instrument: Instrument): string {
   if (column === "HARD_SIGNAL") {
-    return kind === "futures" ? "夜盘用 15 分钟和 5 分钟跟踪，收盘打掉清扫极值就作废" : "用更小周期跟踪，收盘打掉清扫极值就作废";
+    if (instrument.kind === "a_share") {
+      const board = instrument.board ?? "主板";
+      return `T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效；收盘打掉清扫极值就作废`;
+    }
+    return instrument.kind === "futures" ? "夜盘用 15 分钟和 5 分钟跟踪，收盘打掉清扫极值就作废" : "用更小周期跟踪，收盘打掉清扫极值就作废";
   }
   if (column === "CANDIDATE") return "优先等清扫和收盘信号 K，未收盘不算";
   if (column === "WATCH") return "等结构重新坐实，或价格靠近等点";
@@ -443,6 +448,10 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   if (primary?.filtered === "bias_counter") tags.push("方向相反");
   if (input.instrument.priority === "conditional") tags.push("有条件");
   if (input.instrument.priority === "user_override") tags.push("黄总要求扫");
+  if (input.instrument.kind === "a_share") {
+    const board = input.instrument.board ?? "主板";
+    tags.push(`${board} · ${aSharePriceLimit(board)}% 涨跌停`, "T+1 不能当日平");
+  }
 
   const biasLabel = cfg.biasFilterEnabled ? `方向过滤 · ${biasWord(bias.direction)}` : "方向过滤关";
   let biasNote = "方向过滤关，不参与分栏。";
@@ -462,7 +471,7 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
     column,
     summary: summaryFor(column, primary, singleSwing),
     invalidate: primary?.invalidateText && column === "HARD_SIGNAL" ? primary.invalidateText : column === "HARD_SIGNAL" ? "—" : "还不是硬信号，没有作废位",
-    nextAction: nextFor(column, input.instrument.kind),
+    nextAction: nextFor(column, input.instrument),
     side: primary?.side ?? null,
     sideLabel: sideWord(primary?.side ?? null),
     layer: primary ? layerWord(primary) : "—",
