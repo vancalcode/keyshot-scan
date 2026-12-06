@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { COLUMN_LABEL, COLUMN_ORDER, VENUE_LABEL, columnTone } from "@/lib/format";
+import { COLUMN_LABEL, COLUMN_ORDER, VENUE_LABEL, columnTone, splitQuoteLabel } from "@/lib/format";
 import { MARKET_GROUPS, instrumentsInGroup, marketGroupOf, type MarketGroup } from "@/lib/markets";
 import {
   FEED_RECHECK_MS,
@@ -333,19 +333,23 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
 
   return (
     <div className="min-h-screen">
-      <header className="border-b border-line">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-end justify-between gap-4 px-5 py-5">
-          <div>
-            <p className="text-[11px] tracking-[0.16em] text-muted">KEYSHOTVV · 等高 / 等低 · 清扫 · 收盘信号 K</p>
-            <h1 className="mt-1 text-[1.7rem] font-semibold leading-none">流动性扫描台</h1>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-muted">{board.cutoffNote}</p>
+      <header className="border-b border-line bg-bg">
+        <div className="mx-auto flex max-w-[1560px] flex-wrap items-end justify-between gap-x-6 gap-y-3 px-5 py-4">
+          <div className="min-w-0">
+            <h1 className="text-[1.45rem] font-semibold leading-tight tracking-tight">流动性扫描台</h1>
+            <p className="mt-1 max-w-[62ch] text-[12.5px] leading-5 text-muted">等高 / 等低 · 清扫 · 收盘信号 K。{board.cutoffNote}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="rounded-full border border-line bg-paper px-3 py-1.5 text-sm">
-              <span className="text-muted">{refreshing ? "正在更新" : board.origin === "live" && !holdSnapshot ? "实时" : "快照"}</span>
-              <span className="mx-2 text-line">/</span>
-              <time>{board.scannedAt}</time>
-              <span className="ml-1 text-muted">上海</span>
+            <div className="flex items-center gap-2 rounded-lg border border-line bg-paper px-3 py-1.5 text-[13px]">
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  refreshing ? "bg-cand" : board.origin === "live" && !holdSnapshot ? "bg-watch" : "bg-nodata"
+                }`}
+                aria-hidden
+              />
+              <span className="font-medium">{refreshing ? "正在更新" : board.origin === "live" && !holdSnapshot ? "实时" : "快照"}</span>
+              <time className="num text-muted">{board.scannedAt}</time>
+              <span className="text-muted">上海</span>
             </div>
             <button
               type="button"
@@ -354,48 +358,71 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
                 void refresh(openIds(Date.now(), listRef.current));
               }}
               disabled={refreshing}
-              className="rounded-full bg-ink px-4 py-1.5 text-sm text-paper disabled:opacity-60"
+              className="rounded-lg bg-ink px-4 py-1.5 text-[13px] font-medium text-paper transition-opacity hover:opacity-85 disabled:opacity-50"
             >
               {refreshing ? "正在更新…" : "重新扫描"}
             </button>
-            <button type="button" onClick={restoreSnapshot} className="rounded-full px-3 py-1.5 text-sm text-muted">
+            <button
+              type="button"
+              onClick={restoreSnapshot}
+              className="rounded-lg px-3 py-1.5 text-[13px] text-muted transition-colors hover:bg-paper hover:text-ink"
+            >
               回到 12-05 快照
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] px-5 py-5">
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => setAdding((open) => !open)} className="rounded-full border border-line bg-paper px-3 py-1 text-sm">
+      <main className="mx-auto max-w-[1560px] px-5 pb-10 pt-4">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAdding((open) => !open)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-paper px-3 py-1.5 text-[13px] font-medium transition-colors hover:border-muted/50"
+          >
+            <span className="text-[15px] leading-none text-muted">{adding ? "−" : "+"}</span>
             {adding ? "收起" : "添加标的"}
           </button>
           {restoreArmed ? (
-            <>
-              <span className="text-xs text-muted">恢复后，你加的会去掉，删掉的默认标的会回来。</span>
-              <button type="button" onClick={restoreDefaults} className="rounded-full bg-ink px-3 py-1 text-sm text-paper">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-paper py-1 pl-3 pr-1">
+              <span className="text-[12px] text-muted">恢复后，你加的会去掉，删掉的默认标的会回来。</span>
+              <button type="button" onClick={restoreDefaults} className="rounded-md bg-ink px-2.5 py-1 text-[12px] text-paper">
                 确认恢复
               </button>
-              <button type="button" onClick={() => setRestoreArmed(false)} className="rounded-full px-3 py-1 text-sm text-muted">
+              <button type="button" onClick={() => setRestoreArmed(false)} className="rounded-md px-2.5 py-1 text-[12px] text-muted hover:text-ink">
                 取消
               </button>
-            </>
+            </div>
           ) : (
-            <button type="button" onClick={() => setRestoreArmed(true)} className="rounded-full px-3 py-1 text-sm text-muted">
+            <button
+              type="button"
+              onClick={() => setRestoreArmed(true)}
+              className="rounded-lg px-3 py-1.5 text-[13px] text-muted transition-colors hover:bg-paper hover:text-ink"
+            >
               恢复默认名单
             </button>
           )}
+          <p className="ml-auto hidden text-[12px] text-muted lg:block">只拉正在交易或仍报价的品种，已收盘的期货不重复请求。名单存在这台浏览器里。</p>
         </div>
         {adding ? <AddInstrumentForm list={list} onAdded={onAdded} onClose={() => setAdding(false)} /> : null}
-        <p className="mb-3 text-xs text-muted">重新扫描和自动刷新都只拉正在交易，或 OKX 仍在报价的品种。已收盘的期货不重复请求。名单存在这台浏览器里。</p>
-        {caution ? <p className="mb-3 text-sm text-muted">{caution}</p> : null}
-        {error ? <p className="mb-4 rounded-lg border border-line bg-paper px-3 py-2 text-sm text-up">{error}，板上仍是上一次的结果。</p> : null}
+        {caution ? <p className="mb-3 text-[13px] text-muted">{caution}</p> : null}
+        {error ? (
+          <p className="mb-4 rounded-lg border border-up/25 bg-up/[0.04] px-3 py-2 text-[13px] text-up">{error}，板上仍是上一次的结果。</p>
+        ) : null}
         {board.errors.length > 0 ? (
-          <p className="mb-4 text-sm text-muted">部分品种没扫完：{board.errors.slice(0, 4).join("；")}</p>
+          <details className="mb-3 rounded-lg border border-line bg-paper/60 px-3 py-1.5 text-[12px] text-muted">
+            <summary className="cursor-pointer select-none">部分品种没扫完 · {board.errors.length} 条</summary>
+            <ul className="mt-1 space-y-0.5 border-t border-line-soft pt-1.5 leading-5">
+              {board.errors.slice(0, 10).map((item, index) => (
+                <li key={`${index}-${item.slice(0, 12)}`}>{item}</li>
+              ))}
+              {board.errors.length > 10 ? <li>还有 {board.errors.length - 10} 条…</li> : null}
+            </ul>
+          </details>
         ) : null}
 
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <FilterChip active={filter === "all"} onClick={() => setFilter("all")} label="全部" />
+        <div className="mb-4 flex flex-wrap items-center gap-1.5 border-b border-line pb-3">
+          <FilterChip active={filter === "all"} onClick={() => setFilter("all")} label="全部" meta={String(board.rows.length)} />
           {MARKET_GROUPS.map((group) => (
             <FilterChip
               key={group.id}
@@ -410,11 +437,11 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
             onChange={(event) => setQuery(event.target.value)}
             placeholder="找品种或合约"
             aria-label="找品种或合约"
-            className="ml-auto w-full rounded-full border border-line bg-paper px-3 py-1.5 text-sm outline-none placeholder:text-muted sm:w-52"
+            className="ml-auto w-full rounded-lg border border-line bg-paper px-3 py-1.5 text-[13px] outline-none transition-colors placeholder:text-muted focus:border-muted/60 sm:w-48"
           />
         </div>
 
-        <div className="mb-3 flex gap-1 overflow-x-auto md:hidden" role="tablist" aria-label="分栏">
+        <div className="quiet-scroll mb-3 flex gap-1.5 overflow-x-auto pb-1 lg:hidden" role="tablist" aria-label="分栏">
           {COLUMN_ORDER.map((column) => (
             <button
               key={column}
@@ -422,27 +449,37 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
               role="tab"
               aria-selected={mobileColumn === column}
               onClick={() => setMobileColumn(column)}
-              className={`shrink-0 rounded-full px-3 py-1 text-sm ${mobileColumn === column ? "bg-ink text-paper" : "text-muted"}`}
+              className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] transition-colors ${
+                mobileColumn === column ? "border-ink bg-ink text-paper" : "border-line bg-paper text-muted"
+              }`}
             >
-              {COLUMN_LABEL[column]} {counts[column]}
+              <span>{COLUMN_LABEL[column]}</span>
+              <span className={`num text-[11px] ${mobileColumn === column ? "text-paper/70" : "text-muted"}`}>{counts[column]}</span>
             </button>
           ))}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
           {COLUMN_ORDER.map((column) => (
             <section
               key={column}
-              className={`${mobileColumn === column ? "block" : "hidden"} md:block`}
+              className={`${mobileColumn === column ? "block" : "hidden"} lg:block`}
               aria-label={COLUMN_LABEL[column]}
             >
-              <header className="mb-2 flex items-baseline justify-between px-1">
-                <h2 className={`text-sm font-semibold ${columnTone(column)}`}>{COLUMN_LABEL[column]}</h2>
-                <span className="text-xs text-muted">{counts[column]}</span>
+              <header className="mb-2 flex items-baseline justify-between gap-2 border-b border-line px-0.5 pb-1.5">
+                <h2 className={`flex items-center gap-1.5 text-[13px] font-semibold ${columnTone(column)}`}>
+                  {column === "HARD_SIGNAL" && counts[column] > 0 ? (
+                    <span className="inline-block h-1.5 w-1.5 rounded-full bg-up" aria-hidden />
+                  ) : null}
+                  {COLUMN_LABEL[column]}
+                </h2>
+                <span className="num text-[12px] text-muted">{counts[column]}</span>
               </header>
               <div className="space-y-2">
                 {visible.filter((row) => row.column === column).length === 0 ? (
-                  <p className="rounded-lg border border-dashed border-line px-3 py-6 text-center text-xs text-muted">这一栏是空的</p>
+                  <p className="rounded-lg border border-dashed border-line/70 px-3 py-5 text-center text-[12px] leading-5 text-muted">
+                    {emptyCopy(column)}
+                  </p>
                 ) : (
                   visible
                     .filter((row) => row.column === column)
@@ -450,6 +487,7 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
                       <Card
                         key={row.id}
                         row={row}
+                        column={column}
                         confirming={confirmId === row.id}
                         onAsk={() => setConfirmId(row.id)}
                         onCancel={() => setConfirmId(null)}
@@ -462,14 +500,16 @@ export function Workbench({ initial }: { initial: BoardSnapshot }) {
           ))}
         </div>
 
-        <footer className="mt-10 border-t border-line pt-5 text-sm leading-6 text-muted">
-          <p>硬规则不能关：至少两个较清晰的等高或等低，流动性清扫，信号 K 收盘确认。等点如果在通道里，不用这个假突破模型反做。</p>
-          <p className="mt-1">跨周期等点开着（1 小时对 5 分钟，4 小时对 15 分钟只在 OKX，日线对 1 小时）。日线 EMA20 方向过滤保留，默认关闭，这次不判断排列。</p>
-          <p className="mt-1">观察池不含沪金、沪银、焦炭、菜粕、纳指、日经，也不编 A 股代码。金银走 OKX 的 XAU、XAG，单独一栏。</p>
-          <p className="mt-3">
-            个人研究工作台，不是交易建议，也不下单。行情来自 OKX 公开接口和新浪期货，可能延迟或缺失。
-            <a className="ml-2 underline decoration-line underline-offset-2" href="https://www.tradingview.com/lightweight-charts/">
-              K 线组件 Lightweight Charts
+        <footer className="mt-10 border-t border-line pt-4 text-[12.5px] leading-6 text-muted">
+          <p>硬规则不能关：至少两个较清晰的等高或等低、流动性清扫、信号 K 收盘确认；等点在通道里不反做。跨周期等点开着，日线 EMA20 方向过滤默认关闭。</p>
+          <p className="mt-1">观察池不含沪金、沪银、焦炭、菜粕、纳指、日经，也不编 A 股代码。个人研究工作台，不是交易建议，不下单。行情来自 OKX 公开接口和新浪期货，可能延迟或缺失。</p>
+          <p className="mt-2">
+            K 线组件{" "}
+            <a
+              className="underline decoration-line underline-offset-2 hover:text-ink"
+              href="https://www.tradingview.com/lightweight-charts/"
+            >
+              Lightweight Charts
             </a>
           </p>
         </footer>
@@ -493,58 +533,98 @@ function FilterChip({
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-full px-3 py-1 text-sm ${active ? "bg-ink text-paper" : "text-muted"}`}
+      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+        active ? "bg-ink text-paper" : "text-muted hover:bg-paper hover:text-ink"
+      }`}
     >
       {label}
-      {meta ? <span className={`ml-2 text-[11px] tabular-nums ${active ? "text-paper/75" : ""}`}>{meta}</span> : null}
+      {meta ? (
+        <span className={`num hidden text-[11px] sm:inline ${active ? "text-paper/70" : "text-muted"}`}>{meta}</span>
+      ) : null}
     </button>
   );
 }
 
+function emptyCopy(column: ColumnStatus): string {
+  if (column === "HARD_SIGNAL") return "没有同时满足四条硬条件的标的";
+  if (column === "CANDIDATE") return "等点已成，还没等到清扫";
+  if (column === "NO_STRUCTURE") return "近期没有清晰的双等点";
+  if (column === "NO_DATA") return "这次都拉到数据了";
+  return "结构没坐实，先放着";
+}
+
 function Card({
   row,
+  column,
   confirming,
   onAsk,
   onCancel,
   onConfirm,
 }: {
   row: WorkbenchRow;
+  column: ColumnStatus;
   confirming: boolean;
   onAsk: () => void;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { prefix, price, stamp } = splitQuoteLabel(row.lastLabel);
+  const strong = column === "HARD_SIGNAL";
+  const medium = column === "CANDIDATE";
+  const sideTone = row.side === "long" ? "text-up" : row.side === "short" ? "text-down" : "text-muted";
   return (
-    <div className="rounded-lg border border-line bg-paper px-3 py-3">
-      <Link href={`/instruments/${row.id}?contract=${encodeURIComponent(row.contract)}`} className="block">
+    <div
+      className={`relative rounded-lg border transition-colors ${
+        strong || medium ? "border-line bg-paper" : "border-line/70 bg-paper/50"
+      }`}
+    >
+      {strong ? <span className="absolute inset-y-0 left-0 w-[3px] rounded-l-lg bg-up" aria-hidden /> : null}
+      <Link
+        href={`/instruments/${row.id}?contract=${encodeURIComponent(row.contract)}`}
+        className={`block py-2.5 pr-3 ${strong ? "pl-4" : "pl-3"}`}
+      >
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className="text-[15px] font-semibold">{row.symbol}</h3>
-          <span className="text-[11px] text-muted">{row.sideLabel}</span>
+          <h3 className={`truncate font-semibold ${strong ? "text-[15px]" : "text-[14px]"}`}>{row.symbol}</h3>
+          {price ? (
+            <span className={`num shrink-0 text-right ${strong ? "text-[15px] font-medium text-up" : "text-[13px]"}`}>
+              {prefix ? <span className="mr-1 text-[10px] font-normal text-muted">{prefix}</span> : null}
+              {price}
+            </span>
+          ) : null}
         </div>
-        <p className="mt-0.5 text-[11px] text-muted">
-          {row.contract}
-          <span className="mx-1">·</span>
-          {VENUE_LABEL[row.venue]}
+        <p className="mt-0.5 flex items-baseline gap-1.5 text-[11px] text-muted">
+          <span className="num min-w-0 truncate">{row.contract}</span>
+          <span className="shrink-0">{VENUE_LABEL[row.venue]}</span>
+          {row.sideLabel !== "—" ? <span className={`shrink-0 ${sideTone}`}>{row.sideLabel}</span> : null}
+          {stamp ? <span className="num ml-auto shrink-0">{stamp}</span> : null}
         </p>
-        <p className="mt-2 text-[13px] leading-5">{row.summary}</p>
-        <p className="mt-2 text-[11px] text-muted">{row.lastLabel}</p>
+        <p className={`mt-1.5 leading-5 ${strong ? "text-[13px] text-ink" : "text-[12.5px] text-ink/80"}`}>{row.summary}</p>
+        {strong && row.invalidate !== "—" ? (
+          <p className="mt-1.5 border-t border-line pt-1.5 text-[11px] leading-4 text-muted">作废：{row.invalidate}</p>
+        ) : null}
       </Link>
       {confirming ? (
-        <div className="mt-3 border-t border-line pt-2">
-          <p className="text-xs leading-5">从扫描台移除{row.symbol}？之后的自动刷新不再扫它。</p>
+        <div className="border-t border-line px-3 py-2">
+          <p className="text-[12px] leading-5">从扫描台移除{row.symbol}？之后的自动刷新不再扫它。</p>
           <div className="mt-2 flex gap-2">
-            <button type="button" onClick={onConfirm} className="rounded-full bg-ink px-3 py-1 text-xs text-paper">
+            <button type="button" onClick={onConfirm} className="rounded-md bg-ink px-2.5 py-1 text-[12px] text-paper">
               确认移除
             </button>
-            <button type="button" onClick={onCancel} className="rounded-full px-3 py-1 text-xs text-muted">
+            <button type="button" onClick={onCancel} className="rounded-md px-2.5 py-1 text-[12px] text-muted hover:text-ink">
               取消
             </button>
           </div>
         </div>
       ) : (
-        <button type="button" onClick={onAsk} className="mt-2 text-[11px] text-muted">
-          移除
-        </button>
+        <div className="flex justify-end px-3 pb-1.5">
+          <button
+            type="button"
+            onClick={onAsk}
+            className="rounded px-1 text-[11px] text-muted/55 transition-colors hover:text-up"
+          >
+            移除
+          </button>
+        </div>
       )}
     </div>
   );
@@ -627,24 +707,45 @@ function AddInstrumentForm({
         void submit();
       }}
     >
-      <div className="flex gap-2">
-        <button type="button" onClick={() => setKind("futures")} className={`rounded-full px-3 py-1 text-sm ${kind === "futures" ? "bg-ink text-paper" : "text-muted"}`}>
+      <div className="flex gap-1.5">
+        <button
+          type="button"
+          onClick={() => setKind("futures")}
+          className={`rounded-lg border px-3 py-1.5 text-[13px] transition-colors ${
+            kind === "futures" ? "border-ink bg-ink text-paper" : "border-line text-muted hover:text-ink"
+          }`}
+        >
           国内期货
         </button>
-        <button type="button" onClick={() => setKind("okx")} className={`rounded-full px-3 py-1 text-sm ${kind === "okx" ? "bg-ink text-paper" : "text-muted"}`}>
+        <button
+          type="button"
+          onClick={() => setKind("okx")}
+          className={`rounded-lg border px-3 py-1.5 text-[13px] transition-colors ${
+            kind === "okx" ? "border-ink bg-ink text-paper" : "border-line text-muted hover:text-ink"
+          }`}
+        >
           OKX 永续
         </button>
       </div>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
-        <label className="text-xs text-muted">
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <label className="text-[12px] text-muted">
           名称
-          <input value={name} onChange={(event) => setName(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-sm text-ink" placeholder={kind === "futures" ? "螺纹钢" : "SOL"} />
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
+            placeholder={kind === "futures" ? "螺纹钢" : "SOL"}
+          />
         </label>
         {kind === "futures" ? (
           <>
-            <label className="text-xs text-muted">
+            <label className="text-[12px] text-muted">
               交易所
-              <select value={venue} onChange={(event) => setVenue(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-sm text-ink">
+              <select
+                value={venue}
+                onChange={(event) => setVenue(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
+              >
                 <option value="SHFE">上期所</option>
                 <option value="DCE">大商所</option>
                 <option value="CZCE">郑商所</option>
@@ -652,20 +753,34 @@ function AddInstrumentForm({
                 <option value="GFEX">广期所</option>
               </select>
             </label>
-            <label className="text-xs text-muted">
+            <label className="text-[12px] text-muted">
               根码
-              <input value={root} onChange={(event) => setRoot(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-sm text-ink" placeholder="RB" />
+              <input
+                value={root}
+                onChange={(event) => setRoot(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
+                placeholder="RB"
+              />
             </label>
           </>
         ) : (
           <>
-            <label className="text-xs text-muted">
+            <label className="text-[12px] text-muted">
               合约
-              <input value={instId} onChange={(event) => setInstId(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-sm text-ink" placeholder="SOL 或 SOL-USDT-SWAP" />
+              <input
+                value={instId}
+                onChange={(event) => setInstId(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
+                placeholder="SOL 或 SOL-USDT-SWAP"
+              />
             </label>
-            <label className="text-xs text-muted">
+            <label className="text-[12px] text-muted">
               分组
-              <select value={group} onChange={(event) => setGroup(event.target.value as MarketGroup | "")} className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-sm text-ink">
+              <select
+                value={group}
+                onChange={(event) => setGroup(event.target.value as MarketGroup | "")}
+                className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
+              >
                 <option value="">看不出来时再选</option>
                 <option value="us">美股</option>
                 <option value="crypto">加密货币</option>
@@ -676,12 +791,16 @@ function AddInstrumentForm({
         )}
       </div>
       {kind === "futures" ? (
-        <p className="mt-3 text-xs leading-5 text-muted">没单独记下夜盘的根码，自动刷新只在工作日 09:00–15:00。主力月仍按成交量找，找不到就用连续合约。</p>
+        <p className="mt-3 text-[12px] leading-5 text-muted">没单独记下夜盘的根码，自动刷新只在工作日 09:00–15:00。主力月仍按成交量找，找不到就用连续合约。</p>
       ) : (
-        <p className="mt-3 text-xs leading-5 text-muted">BTC、ETH、XAU、XAG 和现有美股会自己归类。其余的要选分组。纳指、日经和 A 股代码不会加入。</p>
+        <p className="mt-3 text-[12px] leading-5 text-muted">BTC、ETH、XAU、XAG 和现有美股会自己归类。其余的要选分组。纳指、日经和 A 股代码不会加入。</p>
       )}
-      {error ? <p className="mt-3 text-sm text-up">{error}</p> : null}
-      <button type="submit" disabled={pending} className="mt-3 rounded-full bg-ink px-4 py-1.5 text-sm text-paper disabled:opacity-60">
+      {error ? <p className="mt-3 text-[13px] text-up">{error}</p> : null}
+      <button
+        type="submit"
+        disabled={pending}
+        className="mt-3 rounded-lg bg-ink px-4 py-1.5 text-[13px] font-medium text-paper transition-opacity hover:opacity-85 disabled:opacity-50"
+      >
         {pending ? "正在核对…" : "加入并扫描"}
       </button>
     </form>

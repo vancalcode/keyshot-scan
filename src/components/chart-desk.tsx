@@ -10,10 +10,10 @@ type Tf = "1d" | "60m" | "15m" | "5m";
 
 const LINE_COLOR: Record<PriceLine["kind"], string> = {
   eq: "#8a5a12",
-  entry: "#1c1916",
+  entry: "#1b1815",
   observation: "#2f5270",
-  stop: "#9f2a1f",
-  target: "#1d6b45",
+  stop: "#a32b1e",
+  target: "#1b6647",
 };
 
 function chartTime(candle: Candle, tf: Tf): Time {
@@ -97,18 +97,18 @@ export function ChartDesk({
       const created = lc.createChart(host.current, {
         autoSize: true,
         layout: {
-          background: { type: lc.ColorType.Solid, color: "#fbf9f5" },
-          textColor: "#6f675e",
+          background: { type: lc.ColorType.Solid, color: "#fbf8f2" },
+          textColor: "#5f574e",
           fontFamily: '"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",sans-serif',
           fontSize: 12,
           attributionLogo: false,
         },
         grid: {
-          vertLines: { color: "#f0e9df" },
-          horzLines: { color: "#f0e9df" },
+          vertLines: { color: "#e8e0d3" },
+          horzLines: { color: "#e8e0d3" },
         },
-        rightPriceScale: { borderColor: "#e3dbd0", minimumWidth: 108 },
-        timeScale: { borderColor: "#e3dbd0", timeVisible: tf !== "1d", secondsVisible: false },
+        rightPriceScale: { borderColor: "#ddd3c4", minimumWidth: 108 },
+        timeScale: { borderColor: "#ddd3c4", timeVisible: tf !== "1d", secondsVisible: false },
         crosshair: { mode: lc.CrosshairMode.Normal },
         localization: {
           priceFormatter: (price: number) => trimPrice(price),
@@ -121,12 +121,12 @@ export function ChartDesk({
       }
       chart = created;
       const series = chart.addSeries(lc.CandlestickSeries, {
-        upColor: "#9f2a1f",
-        downColor: "#1d6b45",
-        borderUpColor: "#9f2a1f",
-        borderDownColor: "#1d6b45",
-        wickUpColor: "#9f2a1f",
-        wickDownColor: "#1d6b45",
+        upColor: "#a32b1e",
+        downColor: "#1b6647",
+        borderUpColor: "#a32b1e",
+        borderDownColor: "#1b6647",
+        wickUpColor: "#a32b1e",
+        wickDownColor: "#1b6647",
         priceLineVisible: false,
         lastValueVisible: true,
       }) as ISeriesApi<"Candlestick">;
@@ -146,8 +146,12 @@ export function ChartDesk({
           color: LINE_COLOR[line.kind],
           lineWidth: line.kind === "entry" || line.kind === "stop" ? 2 : 1,
           lineStyle: line.kind === "stop" || line.kind === "observation" || line.planned ? lc.LineStyle.Dashed : lc.LineStyle.Solid,
-          axisLabelVisible: true,
+          // Equal levels and observations already have on-chart markers and a legend entry;
+          // keeping their axis labels would stack three numbers in the same price cluster.
+          axisLabelVisible: line.kind === "entry" || line.kind === "stop" || line.kind === "target",
           title: axisTitle(line),
+          axisLabelColor: LINE_COLOR[line.kind],
+          axisLabelTextColor: "#fbf8f2",
         });
       }
       const markers: SeriesMarker<Time>[] = [];
@@ -162,7 +166,7 @@ export function ChartDesk({
           time,
           position: marker.position,
           shape: marker.kind === "signal" ? (marker.position === "belowBar" ? "arrowUp" : "arrowDown") : "circle",
-          color: marker.kind === "signal" ? "#1c1916" : "#8a5a12",
+          color: marker.kind === "signal" ? "#1b1815" : "#8a5a12",
           text: marker.text,
         });
       }
@@ -187,7 +191,7 @@ export function ChartDesk({
 
   return (
     <section className="min-w-0">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1" role="tablist" aria-label="周期">
           {timeframes.map((item) => (
             <button
@@ -196,22 +200,24 @@ export function ChartDesk({
               role="tab"
               aria-selected={item.id === tf}
               onClick={() => setTf(item.id)}
-              className={`rounded-full px-3 py-1 text-sm ${item.id === tf ? "bg-ink text-paper" : "text-muted hover:text-ink"}`}
+              className={`rounded-lg px-2.5 py-1 text-[13px] transition-colors ${
+                item.id === tf ? "bg-ink text-paper" : "text-muted hover:bg-paper hover:text-ink"
+              }`}
             >
               {item.label}
             </button>
           ))}
         </div>
-        <p className="text-xs text-muted">K 线拉取 {fetchedAt}</p>
+        <p className="num text-[11px] text-muted">K 线拉取 {fetchedAt}</p>
       </div>
       {active.length === 0 ? (
-        <div className="flex h-[420px] items-center justify-center rounded-xl border border-dashed border-line bg-paper px-6 text-center text-sm text-muted lg:h-[620px]">
+        <div className="flex h-[420px] items-center justify-center rounded-xl border border-dashed border-line bg-paper px-6 text-center text-[13px] text-muted lg:h-[620px]">
           这个周期没有拉到 K 线。这里不补价格。
         </div>
       ) : (
         <div ref={host} className="h-[420px] w-full rounded-xl border border-line bg-paper lg:h-[620px]" />
       )}
-      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted">
+      <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-muted">
         {(levels?.lines ?? []).map((line) => (
           <span key={`${line.kind}-${line.price}`} className="inline-flex items-center gap-1.5">
             <i className="inline-block h-2 w-2 rounded-full" style={{ background: LINE_COLOR[line.kind] }} />
@@ -220,7 +226,7 @@ export function ChartDesk({
         ))}
         {levels == null ? <span>当前 K 线没有可标注的等点、入场或观察位。</span> : null}
       </div>
-      <p className="mt-2 text-xs leading-5 text-muted">{sourceNote}</p>
+      <p className="mt-1.5 text-[11px] leading-5 text-muted">{sourceNote}</p>
     </section>
   );
 }

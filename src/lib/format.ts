@@ -47,3 +47,22 @@ export function columnTone(column: ColumnStatus): string {
   if (column === "NO_DATA") return "text-nodata";
   return "text-muted";
 }
+
+/**
+ * Quote labels are display strings, not a single format: live quotes look like
+ * "13830 · 14:16", while the 12-05 snapshot uses "日线收 13830 · 12-04".
+ * Split them so a card can lead with the price without losing the wording.
+ */
+export function splitQuoteLabel(label: string): { prefix: string; price: string; stamp: string } {
+  const trimmed = label.trim();
+  if (!trimmed || trimmed === "—") return { prefix: "", price: "", stamp: "" };
+  const [head = "", ...rest] = label.split(" · ");
+  const stamp = rest.join(" · ");
+  // A bare month-day ("12-04") is a timestamp, not a price.
+  if (/^\d{2}-\d{2}$/.test(head.trim())) {
+    return { prefix: "", price: "", stamp: [head.trim(), stamp].filter(Boolean).join(" · ") };
+  }
+  const match = head.match(/-?\d[\d,.]*/);
+  if (!match) return { prefix: "", price: head, stamp };
+  return { prefix: head.replace(match[0], "").trim(), price: match[0], stamp };
+}

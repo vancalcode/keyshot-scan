@@ -37,14 +37,25 @@ export function CustomInstrument({ id, contract }: { id: string; contract?: stri
 
   if (error) {
     return (
-      <main className="mx-auto max-w-lg px-5 py-16">
-        <p>{error}</p>
-        <Link href="/" className="mt-4 inline-block text-sm text-muted">
-          回扫描台
+      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-5">
+        <p className="text-[13px] leading-6 text-ink">{error}</p>
+        <Link href="/" className="mt-3 inline-flex items-center gap-1 text-[13px] text-muted transition-colors hover:text-ink">
+          ← 回扫描台
         </Link>
       </main>
     );
   }
-  if (!data) return <p className="px-5 py-8 text-sm text-muted">正在拉取这只的公开行情…</p>;
+  if (!data) {
+    return (
+      <main className="mx-auto max-w-[1560px] px-5 py-8">
+        <div className="animate-pulse space-y-3">
+          <div className="h-3 w-24 rounded bg-line" />
+          <div className="h-7 w-52 rounded bg-line" />
+          <div className="mt-5 h-[420px] rounded-xl bg-line/50" />
+        </div>
+        <p className="mt-3 text-[12px] text-muted">正在拉取这只的公开行情…</p>
+      </main>
+    );
+  }
   return <InstrumentScreen initial={data} />;
 }

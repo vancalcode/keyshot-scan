@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ChartDesk } from "@/components/chart-desk";
-import { COLUMN_LABEL, columnTone } from "@/lib/format";
+import { COLUMN_LABEL, columnTone, splitQuoteLabel } from "@/lib/format";
 import { marketGroupOf } from "@/lib/markets";
 import type { InstrumentPageData } from "@/lib/market/present";
 import {
@@ -89,32 +89,46 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
         : formatCountdown(remain);
   const caution = group === "us" ? usSwapCaution(moment) : null;
 
+  const { prefix: lastPrefix, price: lastPrice, stamp: lastStamp } = splitQuoteLabel(data.live.lastLabel);
+
   return (
     <div className="min-h-screen">
-      <header className="border-b border-line">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-end justify-between gap-3 px-5 py-4">
-          <div>
-            <Link href="/" className="text-xs text-muted">
-              返回扫描台
+      <header className="border-b border-line bg-bg">
+        <div className="mx-auto flex max-w-[1560px] flex-wrap items-end justify-between gap-x-6 gap-y-3 px-5 py-4">
+          <div className="min-w-0">
+            <Link href="/" className="inline-flex items-center gap-1 text-[12px] text-muted transition-colors hover:text-ink">
+              ← 返回扫描台
             </Link>
-            <h1 className="mt-1 text-2xl font-semibold">
-              {data.symbol}
-              <span className="ml-2 text-base font-normal text-muted">{data.contract}</span>
+            <h1 className="mt-1.5 flex items-baseline gap-2.5">
+              <span className="truncate text-[1.4rem] font-semibold leading-tight">{data.symbol}</span>
+              <span className="num text-[14px] font-normal text-muted">{data.contract}</span>
             </h1>
-            <p className="mt-1 text-sm text-muted">
+            <p className="mt-0.5 text-[12px] text-muted">
               {data.venueLabel}
               {data.priorityNote ? ` · ${data.priorityNote}` : ""}
             </p>
           </div>
-          <div className="text-right">
-            <p className="text-sm">最新 {data.live.lastLabel}</p>
-            <p className="mt-1 text-xs tabular-nums text-muted">{clock}</p>
-            {caution ? <p className="mt-1 max-w-xs text-xs text-muted">{caution}</p> : null}
+          <div className="flex shrink-0 items-end gap-5">
+            <div className="text-right">
+              <p className="num whitespace-nowrap text-[1.35rem] font-medium leading-none">
+                {lastPrefix ? <span className="mr-1 text-[12px] font-normal text-muted">{lastPrefix}</span> : null}
+                {lastPrice || "—"}
+              </p>
+              <p className="num mt-1 whitespace-nowrap text-[11px] text-muted">{lastStamp}</p>
+            </div>
+            <div className="shrink-0 text-right text-[12px] text-muted">
+              <p className="num whitespace-nowrap">{clock}</p>
+              {caution ? <p className="mt-1 max-w-[220px] text-[11px] leading-4">{caution}</p> : null}
+            </div>
           </div>
         </div>
       </header>
-      <main className="mx-auto grid max-w-[1440px] gap-6 px-5 py-5 lg:grid-cols-[minmax(0,1fr)_320px]">
-        {error ? <p className="text-sm text-up lg:col-span-2">{error}，图上仍是上一次的行情。</p> : null}
+      <main className="mx-auto grid max-w-[1560px] gap-5 px-5 pb-10 pt-4 lg:grid-cols-[minmax(0,1fr)_330px]">
+        {error ? (
+          <p className="rounded-lg border border-up/25 bg-up/[0.04] px-3 py-2 text-[13px] text-up lg:col-span-2">
+            {error}，图上仍是上一次的行情。
+          </p>
+        ) : null}
         <ChartDesk
           candles={data.candles}
           levels={data.levels}
@@ -123,56 +137,80 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
           fetchedAt={data.fetchedAt}
           sourceNote={data.live.sourceNote}
         />
-        <aside className="space-y-4 lg:sticky lg:top-4 lg:self-start">
-          <section className="rounded-xl border border-line bg-paper p-4">
-            <p className="text-xs text-muted">12-05 快照</p>
-            <h2 className={`mt-1 text-lg font-semibold ${columnTone(data.snapshot.column)}`}>
-              {COLUMN_LABEL[data.snapshot.column]}
-              <span className="ml-2 text-sm font-normal text-ink">{data.snapshot.sideLabel}</span>
-            </h2>
-            <p className="mt-2 text-sm leading-6">{data.snapshot.summary}</p>
-            <p className="mt-2 text-xs text-muted">{data.snapshot.layer}</p>
-          </section>
-          <section className="rounded-xl border border-line bg-paper p-4">
-            <p className="text-xs text-muted">当前 K 线复算 · {data.fetchedAt}</p>
-            <h2 className={`mt-1 text-lg font-semibold ${columnTone(data.live.column)}`}>
-              {data.live.columnLabel}
-              <span className="ml-2 text-sm font-normal text-ink">{data.live.sideLabel}</span>
-            </h2>
-            <p className="mt-2 text-sm leading-6">{data.live.summary}</p>
-            <p className="mt-2 text-xs text-muted">{data.live.agree ? "和快照同一栏。" : "和快照不是同一栏。图上画的是这次 K 线算出来的位置。"}</p>
-            {data.live.warnings.length > 0 ? <p className="mt-2 text-xs text-nodata">{data.live.warnings.join("，")}</p> : null}
-          </section>
-          <dl className="space-y-3 rounded-xl border border-line bg-paper p-4 text-sm">
-            <div>
-              <dt className="text-xs text-muted">作废</dt>
-              <dd className="mt-1 leading-6">{data.live.column === "HARD_SIGNAL" ? data.live.invalidate : data.snapshot.invalidate}</dd>
+        <aside className="space-y-3 lg:sticky lg:top-4 lg:self-start">
+          <section className="rounded-xl border border-line bg-paper">
+            <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
+              <h2 className="text-[12px] font-medium text-muted">分栏判定</h2>
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[11px] ${
+                  data.live.agree ? "bg-down/10 text-down" : "bg-cand/10 text-cand"
+                }`}
+              >
+                {data.live.agree ? "一致" : "不一致"}
+              </span>
             </div>
-            <div>
-              <dt className="text-xs text-muted">下次</dt>
-              <dd className="mt-1 leading-6">{data.live.nextAction}</dd>
+            <div className="divide-y divide-line-soft">
+              <div className="px-3.5 py-2.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[11px] text-muted">12-05 快照</span>
+                  <span className={`text-[13px] font-semibold ${columnTone(data.snapshot.column)}`}>
+                    {COLUMN_LABEL[data.snapshot.column]}
+                    <span className="ml-1.5 text-[12px] font-normal text-ink">{data.snapshot.sideLabel}</span>
+                  </span>
+                </div>
+                <p className="mt-1 text-[12px] leading-5 text-ink/80">{data.snapshot.summary}</p>
+                <p className="mt-0.5 text-[11px] text-muted">{data.snapshot.layer}</p>
+              </div>
+              <div className="px-3.5 py-2.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[11px] text-muted">当前复算 · {data.fetchedAt}</span>
+                  <span className={`text-[13px] font-semibold ${columnTone(data.live.column)}`}>
+                    {data.live.columnLabel}
+                    <span className="ml-1.5 text-[12px] font-normal text-ink">{data.live.sideLabel}</span>
+                  </span>
+                </div>
+                <p className="mt-1 text-[12px] leading-5 text-ink/80">{data.live.summary}</p>
+                <p className="mt-0.5 text-[11px] text-muted">{data.live.layer}</p>
+              </div>
+            </div>
+            <p className="border-t border-line px-3.5 py-2 text-[11px] leading-4 text-muted">
+              {data.live.agree ? "和快照同一栏。" : "和快照不是同一栏。图上画的是这次 K 线算出来的位置。"}
+            </p>
+            {data.live.warnings.length > 0 ? (
+              <p className="px-3.5 pb-2 text-[11px] text-nodata">{data.live.warnings.join("，")}</p>
+            ) : null}
+          </section>
+
+          <dl className="divide-y divide-line rounded-xl border border-line bg-paper text-[13px]">
+            <div className="px-3.5 py-2.5">
+              <dt className="text-[11px] text-muted">作废</dt>
+              <dd className="mt-0.5 leading-5">
+                {data.live.column === "HARD_SIGNAL" ? data.live.invalidate : data.snapshot.invalidate}
+              </dd>
+            </div>
+            <div className="px-3.5 py-2.5">
+              <dt className="text-[11px] text-muted">下次</dt>
+              <dd className="mt-0.5 leading-5">{data.live.nextAction}</dd>
             </div>
             {data.levels ? (
-              <div>
-                <dt className="text-xs text-muted">图上的位置</dt>
-                <dd className="mt-1 space-y-1 leading-6">
+              <div className="px-3.5 py-2.5">
+                <dt className="text-[11px] text-muted">图上的位置</dt>
+                <dd className="mt-1 space-y-0.5">
                   {data.levels.lines.map((line) => (
-                    <div key={`${line.kind}-${line.price}`}>{line.title}</div>
+                    <div key={`${line.kind}-${line.price}`} className="num text-[12.5px] leading-5">
+                      {line.title}
+                    </div>
                   ))}
                 </dd>
               </div>
             ) : null}
-            <div>
-              <dt className="text-xs text-muted">方向</dt>
-              <dd className="mt-1 leading-6">{data.live.biasNote}</dd>
-            </div>
-            <div>
-              <dt className="text-xs text-muted">合约</dt>
-              <dd className="mt-1">{data.contract}</dd>
+            <div className="px-3.5 py-2.5">
+              <dt className="text-[11px] text-muted">方向</dt>
+              <dd className="mt-0.5 text-[12.5px] leading-5">{data.live.biasNote}</dd>
             </div>
           </dl>
-          <p className="px-1 text-xs leading-5 text-muted">{data.habitNote}</p>
-          <p className="px-1 text-xs leading-5 text-muted">个人研究记录，不是下单指令。价格以你的交易终端为准。</p>
+          <p className="px-1 text-[11px] leading-5 text-muted">{data.habitNote}</p>
+          <p className="px-1 text-[11px] leading-5 text-muted">个人研究记录，不是下单指令。价格以你的交易终端为准。</p>
         </aside>
       </main>
     </div>

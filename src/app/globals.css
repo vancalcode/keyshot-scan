@@ -1,17 +1,19 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #efeae2;
-  --paper: #fbf9f5;
-  --ink: #1c1916;
-  --muted: #6f675e;
-  --line: #e3dbd0;
-  --up: #9f2a1f;
-  --down: #1d6b45;
+  --bg: #ede7dd;
+  --paper: #fbf8f2;
+  --ink: #1b1815;
+  --muted: #5f574e;
+  --line: #ddd3c4;
+  --line-soft: #e8e0d3;
+  --up: #a32b1e;
+  --down: #1b6647;
   --cand: #8a5a12;
   --watch: #2f5270;
-  --nodata: #8a6232;
+  --nodata: #7a6a55;
   --font-sans: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, monospace;
 }
 
 @theme inline {
@@ -20,12 +22,14 @@
   --color-ink: var(--ink);
   --color-muted: var(--muted);
   --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
   --color-up: var(--up);
   --color-down: var(--down);
   --color-cand: var(--cand);
   --color-watch: var(--watch);
   --color-nodata: var(--nodata);
   --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
 }
 
 body {
@@ -33,8 +37,37 @@ body {
   color: var(--ink);
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
 }
 
 ::selection {
-  background: #e7d7c3;
+  background: #e6d8c2;
+}
+
+:focus-visible {
+  outline: 2px solid var(--up);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Prices and contract codes line up down a column in a mono face. */
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.quiet-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
