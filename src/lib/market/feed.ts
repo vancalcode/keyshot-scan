@@ -196,10 +196,13 @@ function sinaDateToken(now: Date): string {
   return `${year}_${String(month).padStart(2, "0")}_${String(day).padStart(2, "0")}`;
 }
 
-async function fetchSinaDaily(contract: string, now: Date): Promise<Bar[]> {
+async function fetchSinaDaily(contract: string, now: Date, limit: number): Promise<Bar[]> {
   const url = `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/InnerFuturesNewService.getDailyKLine?symbol=${encodeURIComponent(contract)}&type=${sinaDateToken(now)}`;
   const text = await withRetry(() => readText(url, { Referer: "https://finance.sina.com.cn", "User-Agent": UA }, 12000), 2);
-  return sinaToBars(parseSinaJsonp(text), contract, "1d", now);
+  // getDailyKLine returns the full history; the continuous contract (e.g. J0)
+  // stitches a decade together, which would feed 2011 bars into the swing
+  // detector. Keep only the window the engine is actually allowed to look at.
+  return sinaToBars(parseSinaJsonp(text), contract, "1d", now).slice(-limit);
 }
 
 async function fetchSinaMinutes(contract: string, type: "60" | "15" | "5", tf: Timeframe, now: Date): Promise<Bar[]> {
@@ -255,7 +258,7 @@ export async function fetchBars(
     }
   } else {
     jobs.push(
-      { tf: "1d", run: () => fetchSinaDaily(contract, now) },
+      { tf: "1d", run: () => fetchSinaDaily(contract, now, cfg.okxBarsLimit) },
       { tf: "60m", run: () => fetchSinaMinutes(contract, "60", "60m", now) },
       { tf: "15m", run: () => fetchSinaMinutes(contract, "15", "15m", now) },
       { tf: "5m", run: () => fetchSinaMinutes(contract, "5", "5m", now) },

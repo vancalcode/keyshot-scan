@@ -6,6 +6,7 @@ import { ChartDesk } from "@/components/chart-desk";
 import { COLUMN_LABEL, columnTone, splitQuoteLabel } from "@/lib/format";
 import { marketGroupOf } from "@/lib/markets";
 import type { InstrumentPageData } from "@/lib/market/present";
+import type { ColumnStatus } from "@/lib/types";
 import {
   FEED_RECHECK_MS,
   REFRESH_MS,
@@ -22,6 +23,15 @@ import {
 } from "@/lib/sessions";
 import { mergeWatchlist, readWatchlistPatch } from "@/lib/watchlist-edit";
 import { findInstrument } from "@/lib/watchlist";
+
+/** One plain sentence that turns the column into an instruction. */
+function columnHeadline(column: ColumnStatus, sideLabel: string): string {
+  if (column === "HARD_SIGNAL") return `已触发（${sideLabel}）· 图上入场/止损已经给好，可以按这个观察`;
+  if (column === "CANDIDATE") return "还在准备 · 等清扫和收盘信号 K，未收盘不算";
+  if (column === "WATCH") return "先观望 · 结构还没坐实，或落在通道里不反做";
+  if (column === "NO_STRUCTURE") return "暂无格局 · 近端没有清晰的双等点";
+  return "缺数据 · 行情没拉到，不编价格";
+}
 
 export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
   const [data, setData] = useState(initial);
@@ -198,6 +208,7 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
                 </div>
                 <p className="mt-1 text-[12px] leading-5 text-ink/80">{data.live.summary}</p>
                 <p className="mt-0.5 text-[11px] text-muted">{data.live.layer}</p>
+                <p className="mt-1.5 text-[12px] font-medium leading-5 text-ink">{columnHeadline(data.live.column, data.live.sideLabel)}</p>
               </div>
             </div>
             <p className="border-t border-line px-3.5 py-2 text-[11px] leading-4 text-muted">
@@ -210,18 +221,18 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
 
           <dl className="divide-y divide-line rounded-xl border border-line bg-paper text-[13px]">
             <div className="px-3.5 py-2.5">
-              <dt className="text-[11px] text-muted">作废</dt>
+              <dt className="text-[11px] text-muted">下一步</dt>
+              <dd className="mt-0.5 leading-5">{data.live.nextAction}</dd>
+            </div>
+            <div className="px-3.5 py-2.5">
+              <dt className="text-[11px] text-muted">作废条件</dt>
               <dd className="mt-0.5 leading-5">
                 {data.live.column === "HARD_SIGNAL" ? data.live.invalidate : data.snapshot.invalidate}
               </dd>
             </div>
-            <div className="px-3.5 py-2.5">
-              <dt className="text-[11px] text-muted">下次</dt>
-              <dd className="mt-0.5 leading-5">{data.live.nextAction}</dd>
-            </div>
             {data.levels ? (
               <div className="px-3.5 py-2.5">
-                <dt className="text-[11px] text-muted">图上的位置</dt>
+                <dt className="text-[11px] text-muted">图上要盯的位置</dt>
                 <dd className="mt-1 space-y-0.5">
                   {data.levels.lines.map((line) => (
                     <div key={`${line.kind}-${line.price}`} className="num text-[12.5px] leading-5">
@@ -232,7 +243,7 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
               </div>
             ) : null}
             <div className="px-3.5 py-2.5">
-              <dt className="text-[11px] text-muted">方向</dt>
+              <dt className="text-[11px] text-muted">方向参考</dt>
               <dd className="mt-0.5 text-[12.5px] leading-5">{data.live.biasNote}</dd>
             </div>
           </dl>
