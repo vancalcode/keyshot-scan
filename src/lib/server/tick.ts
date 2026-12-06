@@ -80,9 +80,13 @@ export async function runTick({
     const previous = await store.getBoard().catch(() => null);
     const rowMap = new Map<string, WorkbenchRow>();
     for (const row of previous?.board.rows ?? []) rowMap.set(row.id, row);
+    // Design doc 9.4: re-check hard signals first, then candidates, then the
+    // rest of the pool. Use the last board's columns, not the 12-05 snapshot.
+    const columns: Record<string, ColumnStatus> = {};
+    for (const row of rowMap.values()) columns[row.id] = row.column;
 
     const scanFn: Scanner =
-      scan ?? ((ids, list, deadlineMs) => runScanDetailed(now, ids, list, { deadlineMs, pageBars: undefined }));
+      scan ?? ((ids, list, deadlineMs) => runScanDetailed(now, ids, list, { deadlineMs, pageBars: undefined, columns }));
 
     for (const group of groups) {
       if (Date.now() - startedAt > totalBudgetMs) {

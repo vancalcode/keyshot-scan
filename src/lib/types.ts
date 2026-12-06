@@ -101,6 +101,8 @@ export interface Setup {
   exhausted?: boolean;
   invalidated?: boolean;
   trueBreak?: boolean;
+  /** A target that existed at the signal has since been traded through. */
+  targetRealized?: boolean;
   eqTf: Timeframe;
   structureTf?: Timeframe | null;
   eqDiscovery: "native" | "xtf_map";

@@ -393,6 +393,13 @@ export interface ScanOptions {
   /** Wall-clock budget for this scan. The cron passes a smaller one per group. */
   deadlineMs?: number;
   pageBars?: number;
+  /** Last known column per instrument id; drives scan order (design doc 9.4). */
+  columns?: Record<string, ColumnStatus>;
+}
+
+/** Hard signals first (re-check invalidation), then candidates, then the rest. */
+export function orderForScan(items: Instrument[], columnOf: (id: string) => ColumnStatus): Instrument[] {
+  return items.slice().sort((a, b) => COLUMN_RANK[columnOf(a.id)] - COLUMN_RANK[columnOf(b.id)]);
 }
 
 export interface ScanPayload {
@@ -456,11 +463,7 @@ export async function runScanDetailed(
     }
     return contractFromQuotes(instrument, quotes, codeMap.get(instrument.id) ?? []);
   };
-  const ordered = selected.slice().sort((a, b) => {
-    const left = snapshotRow(a.id)?.column ?? "NO_DATA";
-    const right = snapshotRow(b.id)?.column ?? "NO_DATA";
-    return COLUMN_RANK[left] - COLUMN_RANK[right];
-  });
+  const ordered = orderForScan(selected, (id) => options.columns?.[id] ?? snapshotRow(id)?.column ?? "NO_DATA");
   const items: { row: WorkbenchRow; score: number }[] = [];
   const queue = ordered.slice();
   const seedFor = (instrument: Instrument) => snapshotRow(instrument.id) ?? placeholderRow(instrument);

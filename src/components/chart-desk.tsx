@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { trimPrice } from "@/lib/format";
+import { chartLinesFor, chartMarkersFor, isSourceTimeframe } from "@/lib/chart-filter";
+import { tfLabel, trimPrice } from "@/lib/format";
 import { shanghaiToUtcMs } from "@/lib/time";
 import type { Candle, ChartLevels, PriceLine } from "@/lib/types";
 import type { IChartApi, ISeriesApi, SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
@@ -140,7 +141,7 @@ export function ChartDesk({
         data.push({ time, open: candle.open, high: candle.high, low: candle.low, close: candle.close });
       }
       series.setData(data);
-      for (const line of levels?.lines ?? []) {
+      for (const line of chartLinesFor(levels, tf)) {
         series.createPriceLine({
           price: line.price,
           color: LINE_COLOR[line.kind],
@@ -156,7 +157,7 @@ export function ChartDesk({
       }
       const markers: SeriesMarker<Time>[] = [];
       const used = new Set<string>();
-      for (const marker of levels?.markers ?? []) {
+      for (const marker of chartMarkersFor(levels, tf)) {
         const time = snap(active, marker.time, tf);
         if (!time) continue;
         const key = typeof time === "object" ? `${time.year}-${time.month}-${time.day}` : String(time);
@@ -217,8 +218,13 @@ export function ChartDesk({
       ) : (
         <div ref={host} className="h-[420px] w-full rounded-xl border border-line bg-paper lg:h-[620px]" />
       )}
+      {levels?.sourceTf && !isSourceTimeframe(levels, tf) ? (
+        <p className="mt-2 text-[11px] leading-5 text-muted">
+          这里只画等点；入场/止损/目标是 {tfLabel(levels.sourceTf)} 的结构，切到 {tfLabel(levels.sourceTf)} 看完整标注。
+        </p>
+      ) : null}
       <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-muted">
-        {(levels?.lines ?? []).map((line) => (
+        {chartLinesFor(levels, tf).map((line) => (
           <span key={`${line.kind}-${line.price}`} className="inline-flex items-center gap-1.5">
             <i className="inline-block h-2 w-2 rounded-full" style={{ background: LINE_COLOR[line.kind] }} />
             {line.title}

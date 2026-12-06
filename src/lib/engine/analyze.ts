@@ -105,6 +105,16 @@ function shortTime(time: string): string {
   return match[3] ? `${match[1]}-${match[2]} ${match[3]}` : `${match[1]}-${match[2]}`;
 }
 
+function breakScore(setup: Setup): number {
+  return setup.sweepExtreme != null ? Math.abs(setup.eqPrice - setup.sweepExtreme) : 0;
+}
+
+/** Higher timeframe first (bigger structure), then the deeper sweep. */
+function compareBreaks(a: Setup, b: Setup): number {
+  const weight = LAYER_WEIGHT[a.layer] - LAYER_WEIGHT[b.layer];
+  return weight !== 0 ? weight : breakScore(a) - breakScore(b);
+}
+
 function sideWord(side: Side | null): string {
   if (side === "long") return "多";
   if (side === "short") return "空";
@@ -180,7 +190,12 @@ function levelsFor(setup: Setup | null, column: ColumnStatus): ChartLevels | nul
   return { lines, markers, sourceTf: setup.eqTf };
 }
 
-function summaryFor(column: ColumnStatus, setup: Setup | null, singleSwing: boolean): string {
+function summaryFor(
+  column: ColumnStatus,
+  setup: Setup | null,
+  singleSwing: boolean,
+  newExtreme: { price: number; time: string } | null = null,
+): string {
   if (column === "NO_DATA") return "这次没有拉到可用的日线或 60 分钟 K 线";
   if (!setup) {
     return singleSwing ? "近端只有单个摆动，等高或等低还没成双" : "近端没有清晰的双等点";
@@ -195,7 +210,14 @@ function summaryFor(column: ColumnStatus, setup: Setup | null, singleSwing: bool
     return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}`;
   }
   if (setup.trueBreak && setup.sweepExtreme != null) {
-    return `${eqName} ${trimPrice(setup.eqPrice)} 被刺到 ${trimPrice(setup.sweepExtreme)}，深度更像真破位`;
+    const base = `${eqName} ${trimPrice(setup.eqPrice)} 被刺到 ${trimPrice(setup.sweepExtreme)}，深度更像真破位`;
+    if (!newExtreme) return base;
+    const when = setup.sweepTime ? shortTime(setup.sweepTime) : "";
+    const direction = setup.side === "long" ? "新低" : "新高";
+    return `${base}（${when}）；之后${direction} ${trimPrice(newExtreme.price)}（${shortTime(newExtreme.time)}）一带，等第二个触点或清扫后再看`;
+  }
+  if (setup.targetRealized) {
+    return `${eqName} ${trimPrice(setup.eqPrice)} 的对侧流动性已经兑现，这一段算走完，等重标`;
   }
   if (setup.filtered === "channel_no_fade") return `${eqName} ${trimPrice(setup.eqPrice)} 落在通道里，这个假突破模型不反做`;
   if (setup.filtered === "bias_counter") return `${eqName} ${trimPrice(setup.eqPrice)} 还在，但和日线方向相反，先观察`;
@@ -422,12 +444,15 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
       column = "WATCH";
       primary = best(candidates);
     }
+  } else if (breaks.length > 0) {
+    // ICT: the deepest taken pool is the structural event that matters. Pick
+    // the deepest break (normalised by ATR) so a major 11-18 sweep outranks a
+    // minor intraday break.
+    column = "NO_STRUCTURE";
+    primary = breaks.reduce((winner, setup) => (compareBreaks(setup, winner) > 0 ? setup : winner), breaks[0]);
   } else if (faded.length > 0) {
     column = "WATCH";
     primary = best(faded);
-  } else if (breaks.length > 0) {
-    column = "NO_STRUCTURE";
-    primary = best(breaks);
   } else {
     const swingFrame = hourlyFrame ?? frames.get("1d");
     const age = newestSwingAge(swingFrame);
@@ -440,6 +465,22 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   const singleSwing = column === "WATCH" && !primary;
   const lastBar = freshestBar(prepared);
   const lastLabel = lastBar ? labelFromBar(lastBar, new Date(input.nowMs)) : "—";
+
+  // ICT: after a level is taken, name the new extreme so the page points at
+  // the liquidity that actually formed after the break.
+  let newExtreme: { price: number; time: string } | null = null;
+  if (primary?.trueBreak && primary.sweepTime) {
+    const frameBars = closedByTf[primary.eqTf] ?? [];
+    const breakIndex = frameBars.findIndex((bar) => bar.time === primary.sweepTime);
+    if (breakIndex >= 0 && breakIndex + 1 < frameBars.length) {
+      const after = frameBars.slice(breakIndex + 1);
+      const pick =
+        primary.side === "long"
+          ? after.reduce((low, bar) => (bar.low < low.low ? bar : low), after[0])
+          : after.reduce((high, bar) => (bar.high > high.high ? bar : high), after[0]);
+      newExtreme = { price: primary.side === "long" ? pick.low : pick.high, time: pick.time };
+    }
+  }
 
   const tags: string[] = [];
   if (!cfg.biasFilterEnabled) tags.push("方向过滤关");
@@ -469,7 +510,7 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
 
   return {
     column,
-    summary: summaryFor(column, primary, singleSwing),
+    summary: summaryFor(column, primary, singleSwing, newExtreme),
     invalidate: primary?.invalidateText && column === "HARD_SIGNAL" ? primary.invalidateText : column === "HARD_SIGNAL" ? "—" : "还不是硬信号，没有作废位",
     nextAction: nextFor(column, input.instrument),
     side: primary?.side ?? null,

@@ -21,6 +21,8 @@ export interface ScanConfig {
   eqMinSepBars: number;
   eqMinSpanBars: number;
   eqMaxAgeBars: number;
+  /** No member may sit more than this many bars before the newest member. */
+  eqMaxSpanBars: number;
   pierceEpsTolK: number;
   pierceMaxBars: number;
   minSweepDepthTolK: number;
@@ -69,8 +71,11 @@ export const DEFAULT_CONFIG: ScanConfig = {
   eqTolMinPriceK: 0.0005,
   eqTolAtrCapK: 0.28,
   eqMinSepBars: 5,
-  eqMinSpanBars: 10,
+  // 8, not 10: the design doc's own regression pair (SS2701 11-30/12-01) is 8 bars apart.
+  eqMinSpanBars: 8,
   eqMaxAgeBars: 80,
+  // Below the 300-bar feed window, so a level cannot span a year of stitched history.
+  eqMaxSpanBars: 240,
   pierceEpsTolK: 0.2,
   pierceMaxBars: 3,
   minSweepDepthTolK: 0.15,

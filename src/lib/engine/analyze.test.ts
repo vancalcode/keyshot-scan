@@ -92,6 +92,20 @@ describe("SS2701 regression", () => {
     expect(result.reference.direction).toBe("bull");
   });
 
+  it("keeps only the post-break equal-low pair", () => {
+    const result = analyzeInstrument(ssInput());
+    expect(result.primary?.members.map((member) => member.time)).toEqual([
+      "2026-11-30 10:00:00",
+      "2026-12-01 10:00:00",
+    ]);
+    expect(result.summary).not.toContain("11-19");
+  });
+
+  it("builds targets from structure that existed before the signal", () => {
+    const result = analyzeInstrument(ssInput());
+    expect(result.primary?.targets.map((target) => target.price)).toEqual([13995, 14130]);
+  });
+
   it("ignores the future-dated anomaly bar", () => {
     const frame = scanTimeframe(toBars(load("ss2701-60m.json"), "60m"), withConfig({}), "60m", "futures_60m");
     expect(frame.setups.some((setup) => setup.signalTime?.startsWith("2026-12-07"))).toBe(false);

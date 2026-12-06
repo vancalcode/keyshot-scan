@@ -53,6 +53,10 @@ export function clusterEquals(
       if (!prev || point.index - prev.index >= sep) kept.push(point);
     }
     if (kept.length < 2) continue;
+    // Slow-drift guard: drop the oldest members until the level fits the window.
+    const maxSpan = Math.max(cfg.eqMaxSpanBars, span);
+    while (kept.length >= 2 && kept[kept.length - 1].index - kept[0].index > maxSpan) kept.shift();
+    if (kept.length < 2) continue;
     if (kept[kept.length - 1].index - kept[0].index < span) continue;
     const price = kept.reduce((sum, item) => sum + item.price, 0) / kept.length;
     const maxDev = kept.reduce((dev, item) => Math.max(dev, Math.abs(item.price - price)), 0);
@@ -69,6 +73,55 @@ export function clusterEquals(
     });
   }
   return levels;
+}
+
+/**
+ * ICT: a liquidity pool is gone once price trades through it by more than the
+ * sweep-depth limit. Two touches on either side of such a break are not the
+ * same equal level (e.g. LH: 10-27/11-11 lows 9285/9280 with a 9000 break in
+ * between), so split each cluster into eras. Only the newest era is alive; the
+ * caller still evaluates a single-touch era so a freshly taken pool can be
+ * reported as a true break.
+ */
+export function splitEqualsAtBreaks(
+  eqs: EqualLevel[],
+  bars: Bar[],
+  atrValue: number,
+  cfg: ScanConfig,
+): EqualLevel[][] {
+  const maxDepth = cfg.maxSweepDepthAtrK * atrValue;
+  if (!(maxDepth > 0)) return eqs.map((eq) => [eq]);
+  const out: EqualLevel[][] = [];
+  for (const eq of eqs) {
+    const members = eq.members.slice().sort((a, b) => a.index - b.index);
+    const raw: (typeof members)[] = [];
+    let start = 0;
+    for (let i = 1; i < members.length; i++) {
+      const prev = members[i - 1];
+      const curr = members[i];
+      let breach = 0;
+      for (let k = prev.index + 1; k < curr.index; k++) {
+        const bar = bars[k];
+        if (!bar) continue;
+        breach = Math.max(breach, eq.side === "low" ? eq.price - bar.low : bar.high - eq.price);
+        if (breach > maxDepth) break;
+      }
+      if (breach > maxDepth) {
+        raw.push(members.slice(start, i));
+        start = i;
+      }
+    }
+    raw.push(members.slice(start));
+    out.push(
+      raw.map((segment) => {
+        const price = segment.reduce((sum, member) => sum + member.price, 0) / segment.length;
+        const maxDev = segment.reduce((dev, member) => Math.max(dev, Math.abs(member.price - price)), 0);
+        const quality = maxDev > eq.toleranceUsed || (price > 0 && maxDev / price > 0.004) ? "messy" : "clear";
+        return { ...eq, members: segment, price, quality };
+      }),
+    );
+  }
+  return out;
 }
 
 function signalOk(bar: Bar, side: Side, level: number, cfg: ScanConfig): boolean {
@@ -143,20 +196,23 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
       }
     }
 
+    const depth = side === "long" ? level - extreme : extreme - level;
+    if (depth > maxDepth) {
+      // ICT: the pool is gone once price trades through it by more than the
+      // sweep-depth limit, even if it never closes back inside the window.
+      // Do not skip ahead and treat a later retest as a fresh sweep (that is
+      // how LH turned the 11-18 break into an 11-23 "signal").
+      return { complete: false, trueBreak: true, sweepExtreme: extreme, sweepTime: extremeTime };
+    }
+
     if (!signal) {
       i += consumed - 1;
       continue;
     }
 
-    const depth = side === "long" ? level - extreme : extreme - level;
     if (depth < minDepth) {
       i = i + consumed - 1;
       continue;
-    }
-    if (depth > maxDepth) {
-      // Deliberate: one over-deep pierce marks the level as a true break and
-      // stops evaluating this equal. It does not search later piercings.
-      return { complete: false, trueBreak: true, sweepExtreme: extreme, sweepTime: extremeTime };
     }
 
     let chosen: Bar | null = signalOk(signal, side, level, cfg) ? signal : null;
@@ -293,6 +349,14 @@ function shell(eq: EqualLevel, atrValue: number, layer: Setup["layer"]): Setup {
   };
 }
 
+/** True when price later traded through a target that existed at the signal. */
+function tradedThrough(bars: Bar[], fromIndex: number, side: Side, price: number): boolean {
+  for (let i = fromIndex + 1; i < bars.length; i++) {
+    if (side === "long" ? bars[i].high >= price : bars[i].low <= price) return true;
+  }
+  return false;
+}
+
 export function scanTimeframe(
   bars: Bar[],
   cfg: ScanConfig,
@@ -306,10 +370,18 @@ export function scanTimeframe(
   const price = closed.at(-1)?.close ?? 0;
   const tol = tolerance(atrValue, price, cfg);
   const swings = findSwings(closed, cfg.swingLeft, cfg.swingRight);
-  const eqs = [
+  const clustered = [
     ...clusterEquals(swings, "high", tol, cfg, tf, sep, span),
     ...clusterEquals(swings, "low", tol, cfg, tf, sep, span),
   ];
+  const eqs: EqualLevel[] = [];
+  for (const segments of splitEqualsAtBreaks(clustered, closed, atrValue, cfg)) {
+    const active = segments[segments.length - 1];
+    if (!active) continue;
+    const activeSpan = active.members[active.members.length - 1].index - active.members[0].index;
+    if (active.members.length >= 2 && activeSpan < cfg.eqMinSpanBars) continue;
+    eqs.push(active);
+  }
   const channel = detectChannel(
     closed,
     atrValue,
@@ -327,6 +399,9 @@ export function scanTimeframe(
     const age = lastIndex - newest;
     if (age > cfg.eqMaxAgeBars) continue;
     const evaluated = evaluateEq(closed, eq, atrValue, tol, cfg);
+    // A single-touch era is not an equal level; keep it only to report a pool
+    // that has just been taken.
+    if (eq.members.length < 2 && !evaluated.trueBreak) continue;
     const setup = shell(eq, atrValue, layer);
     setup.ageBars = age;
     setup.trueBreak = evaluated.trueBreak;
@@ -350,9 +425,32 @@ export function scanTimeframe(
       setup.entry = entry;
       setup.stop = stop;
       const signalBar = closed.find((bar) => bar.time === setup.signalTime);
-      setup.targets = signalBar
-        ? buildTargets(setup.side, entry, stop, signalBar, swings, eqs, closed, tol, cfg.plannedTargetR)
-        : [];
+      const signalIndex = signalBar ? closed.indexOf(signalBar) : -1;
+      if (signalBar && signalIndex >= 0) {
+        // Targets may only use structure that already existed at the signal,
+        // otherwise the plan is built from swings that formed afterwards.
+        const swingsKnown = swings.filter((swing) => swing.index < signalIndex);
+        const eqsKnown = eqs.filter((eq) => eq.members.every((member) => member.index < signalIndex));
+        const barsToSignal = closed.slice(0, signalIndex + 1);
+        setup.targets = buildTargets(
+          setup.side,
+          entry,
+          stop,
+          signalBar,
+          swingsKnown,
+          eqsKnown,
+          barsToSignal,
+          tol,
+          cfg.plannedTargetR,
+        );
+        setup.targetRealized = setup.targets.some(
+          (target) =>
+            target.kind === "opposite_liquidity" &&
+            tradedThrough(closed, signalIndex, setup.side, target.price),
+        );
+      } else {
+        setup.targets = [];
+      }
       setup.invalidateText =
         setup.side === "long"
           ? `${tfLabel(tf)}收盘跌破 ${trimPrice(setup.sweepExtreme)}`
@@ -360,7 +458,7 @@ export function scanTimeframe(
       if (invalidatedAfter(closed, setup.side, setup.sweepExtreme, setup.signalTime)) {
         setup.invalidated = true;
         setup.complete = false;
-      } else if (exhaustedAfter(closed, setup.side, entry, setup.signalTime, atrValue, cfg)) {
+      } else if (setup.targetRealized || exhaustedAfter(closed, setup.side, entry, setup.signalTime, atrValue, cfg)) {
         setup.exhausted = true;
       }
       if (channelConflicts(channel, setup.side)) setup.filtered = "channel_no_fade";

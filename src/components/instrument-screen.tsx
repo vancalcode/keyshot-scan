@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ChartDesk } from "@/components/chart-desk";
-import { COLUMN_LABEL, columnTone, splitQuoteLabel } from "@/lib/format";
+import { COLUMN_LABEL, columnTone, splitQuoteLabel, tfLabel } from "@/lib/format";
 import { marketGroupOf } from "@/lib/markets";
 import type { InstrumentPageData } from "@/lib/market/present";
 import type { ColumnStatus } from "@/lib/types";
@@ -232,7 +232,9 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
             </div>
             {data.levels ? (
               <div className="px-3.5 py-2.5">
-                <dt className="text-[11px] text-muted">图上要盯的位置</dt>
+                <dt className="text-[11px] text-muted">
+                  图上要盯的位置{data.levels?.sourceTf ? `（${tfLabel(data.levels.sourceTf)}）` : ""}
+                </dt>
                 <dd className="mt-1 space-y-0.5">
                   {data.levels.lines.map((line) => (
                     <div key={`${line.kind}-${line.price}`} className="num text-[12.5px] leading-5">
