@@ -340,3 +340,21 @@
 | 返回时兜底 | `components/workbench.tsx` | 浏览器可能复用组件实例而不重新挂载，补 `visibilitychange`（离开 ≥60 秒）与 `pageshow(persisted)` 重新走一遍 `bootFromServer`。 |
 
 **验证**：`npm test` **138/138**（新增 `/api/board` 读缓存与空态）；`tsc --noEmit` 零错误；`eslint .` 零告警。本地实测：全量扫描 5.8 s，`/api/board` 6–9 ms，首页 0.06–0.18 s，详情页 1.0 s。
+
+## 8.16 详情页：近期信号 + 时间/周期口径
+
+用户反馈两点：点进从入场栏降级的信号后找不到它曾存在过的痕迹；「小周期 15m 入场」
+被读成「信号在 15 分钟」，但清扫与信号箭头画在 60 分钟图上，去 5 分钟页自然找不到。
+
+- `src/lib/server/signal-history.ts`（新增）：按 id 取 journal（最近 5 条，排除当前信号），
+  用 signal key 关联 `entryFirst` 拿到首次识别入场时间；结局用固定中文标签，不编造盈亏。
+- `src/app/instruments/[id]/page.tsx`：服务端读历史，当前信号与历史用同一个 skipKey 去重。
+- `src/components/instrument-screen.tsx`：右侧重排为「当前判定 → 交易参数 → 近期信号」。
+  交易参数把「扫描台检测到入场 · 上海时间」独立成行并注明不是信号 K 时间；
+  信号 K 与入场价各自标周期；删掉 12-05 快照对比、一致/不一致徽章、方向参考长句、
+  habitNote 等模糊或无用字段。
+- `src/lib/engine/analyze.ts`：摘要改为「{周期}信号K」+「入场价（{周期}取点）」，
+  不再写「小周期 15m 入场」。
+- `src/components/chart-desk.tsx`：非信号周期明确提示「信号 K、入场、止损、目标都在 X 图上」。
+
+验证：148/148 测试、tsc、eslint、生产构建全过。
