@@ -8,6 +8,7 @@ import {
   aShareInSession,
   feedIsStale,
   formatCountdown,
+  formatSessionWhen,
   futuresGroupPlan,
   futuresInSession,
   instrumentRefreshable,
@@ -56,12 +57,20 @@ describe("domestic futures sessions", () => {
   it("opens night products on Sunday 21:00 and leaves no-night products closed", () => {
     expect(futuresInSession("SS", sundayOpen)).toBe(true);
     expect(futuresInSession("JD", sundayOpen)).toBe(true);
+    expect(futuresInSession("LC", sundayOpen)).toBe(true);
     expect(futuresInSession("LH", sundayOpen)).toBe(false);
     expect(futuresInSession("EC", sundayOpen)).toBe(false);
-    expect(futuresInSession("LC", sundayOpen)).toBe(false);
     expect(futuresGroupPlan(sundayOpen).open).toBe(true);
     expect(futuresGroupPlan(sundayOpen).ids).not.toContain("fut.LH");
     expect(futuresGroupPlan(sundayOpen).ids).toContain("fut.SS");
+    expect(futuresGroupPlan(sundayOpen).ids).toContain("fut.LC");
+  });
+
+  it("points lithium carbonate at the same-evening night session after the day close", () => {
+    const mondayAfterClose = at("2026-12-07T17:31:00+08:00");
+    expect(futuresInSession("LC", mondayAfterClose)).toBe(false);
+    expect(nextFuturesOpen("LC", mondayAfterClose)?.toISOString()).toBe(at("2026-12-07T21:00:00+08:00").toISOString());
+    expect(formatSessionWhen(nextFuturesOpen("LC", mondayAfterClose)!, mondayAfterClose)).toBe("今天 21:00");
   });
 
   it("still treats Friday-night metals as open just after midnight Saturday", () => {

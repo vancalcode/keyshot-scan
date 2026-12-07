@@ -154,21 +154,50 @@ function newestSwingAge(frame: FrameResult | undefined): number | null {
 
 function levelsFor(setup: Setup | null, column: ColumnStatus): ChartLevels | null {
   if (!setup) return null;
+  const long = setup.side === "long";
+  const position = long ? "belowBar" : "aboveBar";
   const markers: ChartMarker[] = setup.members.slice(0, 4).map((member) => ({
     time: member.time,
-    position: setup.side === "long" ? "belowBar" : "aboveBar",
-    text: setup.side === "long" ? "等低" : "等高",
+    position,
+    text: long ? "等低" : "等高",
     kind: "eq",
   }));
   const lines: PriceLine[] = [];
-  // Hard signals only mark the equal level. Trade levels (entry/stop/target)
-  // belong to the ENTRY board, after follow-through is confirmed.
-  if (column === "ENTRY" && setup.entry != null && setup.stop != null && !setup.invalidated) {
+  // A hard signal is still a signal: without markers the chart shows only the
+  // equal level and there is no way to tell which bars swept and triggered.
+  const fired = setup.signalTime != null && !setup.invalidated;
+  if (fired) {
+    const marked = new Set(markers.map((marker) => marker.time));
+    // The sweep candle is often the signal candle itself (sweep, then close
+    // back inside). One marker carrying both labels beats two stacked dots.
+    if (setup.sweepTime && setup.sweepTime === setup.signalTime) {
+      markers.push({ time: setup.sweepTime, position, text: "清扫·信号", kind: "signal" });
+      marked.add(setup.sweepTime);
+    } else {
+      if (setup.sweepTime && !marked.has(setup.sweepTime)) {
+        markers.push({ time: setup.sweepTime, position, text: "清扫", kind: "sweep" });
+        marked.add(setup.sweepTime);
+      }
+      if (setup.signalTime && !marked.has(setup.signalTime)) {
+        markers.push({ time: setup.signalTime, position, text: "信号", kind: "signal" });
+      }
+    }
     lines.push({
       price: setup.eqPrice,
-      title: `${setup.side === "long" ? "等低" : "等高"} ${trimPrice(setup.eqPrice)}`,
+      title: `${long ? "等低" : "等高"} ${trimPrice(setup.eqPrice)}`,
       kind: "eq",
     });
+  }
+  // Trade levels (entry/stop/target) belong to the ENTRY board, after
+  // follow-through is confirmed and a small-timeframe entry exists.
+  if (column === "ENTRY" && setup.entry != null && setup.stop != null && !setup.invalidated) {
+    if (!fired) {
+      lines.push({
+        price: setup.eqPrice,
+        title: `${long ? "等低" : "等高"} ${trimPrice(setup.eqPrice)}`,
+        kind: "eq",
+      });
+    }
     lines.push({ price: setup.entry, title: `入场 ${trimPrice(setup.entry)}`, kind: "entry" });
     lines.push({ price: setup.stop, title: `止损 ${trimPrice(setup.stop)}`, kind: "stop" });
     for (const target of setup.targets) {
@@ -179,22 +208,16 @@ function levelsFor(setup: Setup | null, column: ColumnStatus): ChartLevels | nul
         planned: target.kind === "planned",
       });
     }
-    if (setup.signalTime && setup.signalTime !== setup.members.at(-1)?.time) {
-      markers.push({
-        time: setup.signalTime,
-        position: setup.side === "long" ? "belowBar" : "aboveBar",
-        text: "信号",
-        kind: "signal",
-      });
-    }
     return { lines, markers, sourceTf: setup.eqTf };
   }
-  const watch = setup.observation ?? setup.eqPrice;
-  lines.push({
-    price: watch,
-    title: `观察 ${trimPrice(watch)}`,
-    kind: "observation",
-  });
+  if (!fired) {
+    const watch = setup.observation ?? setup.eqPrice;
+    lines.push({
+      price: watch,
+      title: `观察 ${trimPrice(watch)}`,
+      kind: "observation",
+    });
+  }
   return { lines, markers, sourceTf: setup.eqTf };
 }
 
@@ -509,7 +532,11 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   let entryPoint: ReturnType<typeof findEntry> = null;
   let entryPending = false;
   if (column === "ENTRY" && primary?.signalOhlc && primary.signalTime) {
-    const smaller = smallerTimeframe(primary.eqTf);
+    // Step down from the structure that produced the signal, not from the
+    // timeframe the equal level happened to print on: a 15m signal whose
+    // equal level sits on 5m still looks for its entry on 5m, while keying
+    // off eqTf would ask for 5m -> 5m -> nothing.
+    const smaller = smallerTimeframe(primary.structureTf ?? primary.eqTf);
     const smallBars = smaller ? prepared[smaller] : undefined;
     if (smaller && smallBars) {
       entryPoint = findEntry(smallBars, smaller, primary.side, primary.signalOhlc, primary.signalTime);

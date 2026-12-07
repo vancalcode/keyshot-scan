@@ -22,7 +22,7 @@ const NIGHT: Record<string, NightSession> = {
   EC: "none",
   UR: "23:00",
   SS: "01:00",
-  LC: "none",
+  LC: "23:00",
   MA: "23:00",
   CU: "01:00",
 };

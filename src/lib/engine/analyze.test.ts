@@ -83,6 +83,13 @@ describe("SS2701 regression", () => {
     expect(result.levels?.lines.some((line) => line.kind === "entry")).toBe(false);
     expect(result.levels?.lines.some((line) => line.kind === "stop")).toBe(false);
     expect(result.levels?.lines.some((line) => line.kind === "target")).toBe(false);
+    // ...but the sweep and signal bars must still be visible, otherwise the
+    // hard-signal chart shows only an unexplained equal level.
+    const markers = result.levels?.markers ?? [];
+    expect(markers.some((marker) => marker.time === "2026-12-04 22:00:00" && marker.text.includes("清扫"))).toBe(true);
+    expect(markers.some((marker) => marker.kind === "signal" && marker.time === "2026-12-04 22:00:00")).toBe(true);
+    expect(result.levels?.lines.some((line) => line.kind === "eq" && line.title.startsWith("等低"))).toBe(true);
+    expect(result.levels?.lines.some((line) => line.kind === "observation")).toBe(false);
     expect(result.tags.some((tag) => /跟随|墨迹/.test(tag))).toBe(true);
     expect(result.summary).toContain("11-30 10:00");
     expect(result.summary).toContain("12-04 22:00");

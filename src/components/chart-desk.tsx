@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { chartLinesFor, chartMarkersFor, isSourceTimeframe } from "@/lib/chart-filter";
 import { tfLabel, trimPrice } from "@/lib/format";
 import { ema } from "@/lib/indicators";
-import { shanghaiToUtcMs } from "@/lib/time";
+import { shanghaiToUtcMs, formatShanghai } from "@/lib/time";
 import type { Candle, ChartLevels, PriceLine } from "@/lib/types";
 import type { IChartApi, ISeriesApi, SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
 
@@ -76,6 +76,21 @@ function wall(time: Time): string {
   return `${String(time.month).padStart(2, "0")}-${String(time.day).padStart(2, "0")}`;
 }
 
+/**
+ * lightweight-charts prints UTCTimestamp tick labels in UTC. Bars are stored as
+ * real epochs, so without this the 5m axis read 02:00 for a 10:00 bar (an 8h
+ * shift). Format every tick in Shanghai time instead.
+ * tickMarkType: 0 year, 1 month, 2 day-of-month, 3 time, 4 time-with-seconds.
+ */
+function axisTick(time: Time, tickMarkType: number): string {
+  if (typeof time === "number") {
+    const stamp = formatShanghai(new Date(time * 1000), false);
+    return tickMarkType <= 2 ? stamp.slice(5, 10) : stamp.slice(11);
+  }
+  if (typeof time === "string") return time.slice(5);
+  return `${String(time.month).padStart(2, "0")}-${String(time.day).padStart(2, "0")}`;
+}
+
 export function ChartDesk({
   candles,
   levels,
@@ -133,7 +148,12 @@ export function ChartDesk({
           horzLines: { color: "#e8e0d3" },
         },
         rightPriceScale: { borderColor: "#ddd3c4", minimumWidth: 108 },
-        timeScale: { borderColor: "#ddd3c4", timeVisible: tf !== "1d", secondsVisible: false },
+        timeScale: {
+          borderColor: "#ddd3c4",
+          timeVisible: tf !== "1d",
+          secondsVisible: false,
+          tickMarkFormatter: axisTick,
+        },
         crosshair: { mode: lc.CrosshairMode.Normal },
         localization: {
           priceFormatter: (price: number) => trimPrice(price),
