@@ -325,3 +325,18 @@
 | 兼容 | `server/wecom.ts` | `sendEntryWecom` / `buildEntryWecomMessage` 保留为薄封装，指向新的分级实现。 |
 
 **验证**：`npm test` **136/136**（新增硬信号→入场两级去重、单 tick 两阶段分桶、阶段开关、邮件与企微标题区分、旧设置默认值）；`tsc --noEmit` 零错误；`eslint .` 零告警。
+
+### 8.15 返回看板不再全量重扫（2026-12-08，黄总反馈「每次返回都要等好久」）
+
+**现象**：点进品种详情再返回，看板每次都要重新扫一遍，线上单次全量扫描 30 秒左右。
+
+**根因**：`app/page.tsx` 只在服务端存有 15 分钟内的看板时给 `bootBoard`。线上没有 Redis、也没有常驻定时任务，`setBoard` 只有后台 tick 会调用，所以 `bootBoard` 恒为空 → 客户端 `workbench.tsx` 的兜底分支里 `known` 为空、`unknown` 等于整个自选池 → 每次挂载都全量扫描。详情页本身有缓存（`PAGE_TTL_MS` 15 分钟），不是瓶颈。
+
+| 改动 | 位置 | 处理 |
+|---|---|---|
+| 扫描结果落盘 | `app/api/scan/route.ts` | 整池扫描（无 body，或 ids 覆盖整个池）结束后 `setBoard`，下次进入直接读缓存；局部刷新不覆盖整张板。 |
+| 读缓存的轻接口 | `app/api/board/route.ts` | 返回 `{ board, savedAt, ageMs, fresh }`，只做一次 store 读，实测 6–9 ms。 |
+| 启动改用服务端板 | `components/workbench.tsx` `bootFromServer()` | 本 tab 无可用缓存时先问 `/api/board`：5 分钟内的板整体采用并把各组标记为已扫，**完全不扫**；过期板先画出来，只扫到期分组；完全没有才全量扫。 |
+| 返回时兜底 | `components/workbench.tsx` | 浏览器可能复用组件实例而不重新挂载，补 `visibilitychange`（离开 ≥60 秒）与 `pageshow(persisted)` 重新走一遍 `bootFromServer`。 |
+
+**验证**：`npm test` **138/138**（新增 `/api/board` 读缓存与空态）；`tsc --noEmit` 零错误；`eslint .` 零告警。本地实测：全量扫描 5.8 s，`/api/board` 6–9 ms，首页 0.06–0.18 s，详情页 1.0 s。

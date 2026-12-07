@@ -99,7 +99,9 @@ curl -H "Authorization: Bearer $CRON_SECRET" https://<你的域名>/api/notify/t
 curl -H "Authorization: Bearer $CRON_SECRET" https://<你的域名>/api/cron/tick     # 手动跑一轮
 ```
 
-返回体里的 `groups / scanned / hard / hardSignals / entries / newSignals / mailed / notified / errors` 就是这一轮的账；同样的请求连发两次，第二次 `newSignals` 是 0。
+返回体里的 `groups / scanned / hard / hardSignals / entries / newSignals / mailed / notified / errors` 就是这一轮的账
+
+整池扫描结束后看板会写回服务端（`/api/board` 可读），所以从品种详情返回扫描台时读缓存而不是重扫；只有超过 5 分钟才会按分组补扫。；同样的请求连发两次，第二次 `newSignals` 是 0。
 
 品种页现在是「后台扫描写缓存、页面读缓存」：命中时是一次 Redis 读（本地实测 10ms 量级），没命中才回源拉 4–5 个周期 + 报价，并且报价和 K 线并行拉。缓存 15 分钟过期，超过 60 秒的缓存会先渲染再在后台刷新一次。
 

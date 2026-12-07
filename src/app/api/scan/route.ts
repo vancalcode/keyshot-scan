@@ -27,6 +27,10 @@ export async function POST(request: Request) {
       const { board, pages } = await runScanDetailed(now);
       await recordEntryRows(board.rows, store, now);
       await store.putPages(pages).catch(() => {});
+      // Without a background tick the browser is the only scanner. Persist its
+      // board so leaving a symbol and coming back reads the cache instead of
+      // paying for a full rescan.
+      await store.setBoard(board).catch(() => {});
       return Response.json(board);
     }
     const body = JSON.parse(text) as { ids?: unknown; instruments?: unknown };
@@ -36,6 +40,10 @@ export async function POST(request: Request) {
     // An interactive scan already paid for the bars; the next click on a symbol
     // should not pay for them again.
     await store.putPages(pages).catch(() => {});
+    // Only a whole-pool pass may replace the stored board: a partial refresh
+    // covers a few symbols and would otherwise wipe the rest of the board.
+    const wholePool = !body.ids || (Array.isArray(body.ids) && body.ids.length >= resolved.instruments.length);
+    if (wholePool) await store.setBoard(board).catch(() => {});
     if (resolved.rejected > 0) {
       board.errors = [...board.errors, `${resolved.rejected} 条标的没有通过校验，没有扫描`];
     }

@@ -273,34 +273,85 @@ export function Workbench({
         haltedRef.current = stored.haltedUntil ?? {};
       }
       setBoard((previous) => ({ ...previous, rows: alignRows(previous.rows, effective, fallbackRows) }));
-      // The background tick may have scanned a minute ago; repeating it here
-      // would burn the same upstream requests for no new bars.
-      const sinceServer = serverBoardAt ? Date.now() - serverBoardAt : Number.POSITIVE_INFINITY;
-      const freshMarks =
-        sinceServer < REFRESH_MS
-          ? (Object.fromEntries(MARKET_GROUPS.map((group) => [group.id, serverBoardAt])) as Partial<
-              Record<MarketGroup, number>
-            >)
-          : {};
-      const mergedMarks = { ...marksRef.current, ...freshMarks };
-      marksRef.current = mergedMarks;
-      if (Object.keys(freshMarks).length > 0) setRefreshedAt(mergedMarks);
-      const known = new Set((bootBoard?.rows ?? []).map((row) => row.id));
-      const unknown = effective.filter((item) => !known.has(item.id)).map((item) => item.id);
-      const ids = unknown.length > 0 ? unknown : dueIds(Date.now(), mergedMarks, haltedRef.current, listRef.current);
-      void refresh(ids).finally(() => {
+      // Nothing usable in this tab, so ask the server before paying for a scan:
+      // an interactive scan writes its board back, and without a background tick
+      // that stored board is the only thing that keeps "Back" fast.
+      void bootFromServer(effective, stored?.refreshedAt ?? {}).finally(() => {
         booted.current = true;
       });
-      if (ids.length === 0) {
-        setRefreshing(false);
-        booted.current = true;
-      }
     }
     const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
     // Boot once. Later refreshes are driven by the clock effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /**
+   * Ask for the server's last board. A fresh one is adopted and marked as
+   * scanned, so nothing is refetched; an old one is still painted while only
+   * the symbols whose group expired are rescanned.
+   */
+  const bootFromServer = useCallback(
+    async (effective: Instrument[], localMarks: Partial<Record<MarketGroup, number>>) => {
+      setRefreshing(true);
+      let snapshot: { board: BoardSnapshot | null; savedAt: number | null } | null = null;
+      try {
+        const response = await fetch("/api/board", { cache: "no-store" });
+        if (response.ok) snapshot = (await response.json()) as { board: BoardSnapshot | null; savedAt: number | null };
+      } catch {
+        snapshot = null;
+      }
+      const serverBoard = snapshot?.board && Array.isArray(snapshot.board.rows) ? snapshot.board : null;
+      const serverAt = snapshot?.savedAt ?? serverBoardAt ?? null;
+      const sinceServer = serverAt ? Date.now() - serverAt : Number.POSITIVE_INFINITY;
+
+      if (serverBoard && sinceServer < REFRESH_MS) {
+        // Fresh enough: adopt it whole and skip the scan entirely.
+        setBoard({ ...serverBoard, rows: alignRows(serverBoard.rows, effective, fallbackRows) });
+        const marks = Object.fromEntries(MARKET_GROUPS.map((group) => [group.id, serverAt])) as Partial<
+          Record<MarketGroup, number>
+        >;
+        marksRef.current = { ...localMarks, ...marks };
+        haltedRef.current = {};
+        setRefreshedAt(marksRef.current);
+        setHaltedUntil({});
+        setRefreshing(false);
+        return;
+      }
+
+      if (serverBoard && serverBoard.rows.length > 0) {
+        // Old but useful: paint it, then rescan only what actually expired.
+        setBoard({ ...serverBoard, rows: alignRows(serverBoard.rows, effective, fallbackRows) });
+        const serverMarks = Object.fromEntries(MARKET_GROUPS.map((group) => [group.id, serverAt])) as Partial<
+          Record<MarketGroup, number>
+        >;
+        const merged = { ...localMarks, ...serverMarks };
+        marksRef.current = merged;
+        setRefreshedAt(merged);
+        const held = haltedRef.current;
+        const ids = dueIds(Date.now(), merged, held, listRef.current);
+        if (ids.length === 0) {
+          setRefreshing(false);
+          return;
+        }
+        void refresh(ids);
+        return;
+      }
+
+      // No stored board at all: the tab has to scan.
+      const mergedMarks = localMarks;
+      marksRef.current = mergedMarks;
+      const known = new Set((bootBoard?.rows ?? []).map((row) => row.id));
+      const unknown = effective.filter((item) => !known.has(item.id)).map((item) => item.id);
+      const ids = unknown.length > 0 ? unknown : dueIds(Date.now(), mergedMarks, haltedRef.current, listRef.current);
+      if (ids.length === 0) {
+        setRefreshing(false);
+        return;
+      }
+      void refresh(ids);
+    },
+    [bootBoard, fallbackRows, refresh, serverBoardAt],
+  );
 
   // The background tick only sees the server copy of the list. Adopt it when it
   // is newer than this browser's copy, then fill in any rows the boot board lacks.
@@ -356,6 +407,37 @@ export function Workbench({
     if (ids.length === 0) return;
     void refresh(ids);
   }, [haltedUntil, holdSnapshot, list, now, refresh, refreshedAt]);
+
+  // Coming back from a symbol page: the browser may restore this component
+  // without remounting it, so the boot effect never runs again. If the tab was
+  // hidden long enough for a group to expire, re-check the server board (which
+  // an interactive scan in another tab may have refreshed) before scanning.
+  useEffect(() => {
+    let hiddenAt: number | null = null;
+    function onVisibility() {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        return;
+      }
+      if (hiddenAt == null) return;
+      const away = Date.now() - hiddenAt;
+      hiddenAt = null;
+      // A quick symbol round-trip is covered by the stored board; only a real
+      // gap is worth a server round-trip.
+      if (away < 60_000) return;
+      void bootFromServer(listRef.current, marksRef.current);
+    }
+    function onPageShow(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      void bootFromServer(listRef.current, marksRef.current);
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [bootFromServer]);
 
   const minute = Math.floor(now / 60_000);
   const futuresPlan = useMemo(() => futuresGroupPlan(new Date(minute * 60_000), list), [list, minute]);
