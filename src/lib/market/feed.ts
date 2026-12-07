@@ -196,8 +196,22 @@ function sinaDateToken(now: Date): string {
   return `${year}_${String(month).padStart(2, "0")}_${String(day).padStart(2, "0")}`;
 }
 
+/**
+ * Sina's per-contract daily endpoint can lag behind: on 2026-12-07 the SS2701
+ * daily series still ended at 12-04 while SS0 and the minute endpoints were
+ * current. The continuous contract is always the freshest daily series, and
+ * for the active delivery month its bars match the specific contract, so
+ * daily bars are read from <root>0 and minute lines stay on the resolved
+ * contract.
+ */
+export function dailyContractFor(contract: string): string {
+  if (!/\d/.test(contract) || contract.endsWith("0")) return contract;
+  return `${contract.replace(/\d+$/, "")}0`;
+}
+
 async function fetchSinaDaily(contract: string, now: Date, limit: number): Promise<Bar[]> {
-  const url = `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/InnerFuturesNewService.getDailyKLine?symbol=${encodeURIComponent(contract)}&type=${sinaDateToken(now)}`;
+  const dailyContract = dailyContractFor(contract);
+  const url = `https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_=/InnerFuturesNewService.getDailyKLine?symbol=${encodeURIComponent(dailyContract)}&type=${sinaDateToken(now)}`;
   const text = await withRetry(() => readText(url, { Referer: "https://finance.sina.com.cn", "User-Agent": UA }, 12000), 2);
   // getDailyKLine returns the full history; the continuous contract (e.g. J0)
   // stitches a decade together, which would feed 2011 bars into the swing
