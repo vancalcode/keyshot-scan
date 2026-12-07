@@ -1,6 +1,6 @@
 import type { InstrumentPageData } from "../market/present";
 import { formatShanghai } from "../time";
-import { detailLines, pageUrl, type MailResult, type NotifyKind } from "./mail";
+import { detailLines, KIND_SUBJECT, pageUrl, type MailResult, type NotifyKind } from "./mail";
 import { validWebhook } from "./settings";
 
 /** Enterprise WeChat group robot. One POST per tick, deduped by the signal key. */
@@ -10,13 +10,6 @@ function escapeMarkdown(value: string): string {
   return value.replace(/[&<>]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char] ?? char);
 }
 
-// The heading is the only thing that tells the two stages apart inside a chat
-// window, so it leads with the stage name and a distinct marker.
-const WECOM_HEADLINE: Record<NotifyKind, string> = {
-  硬信号: "🔔 硬信号 · 等下一根确认",
-  入场确认: "✅ 入场确认 · 可入场",
-};
-
 export function buildSignalWecomMessage(
   pages: InstrumentPageData[],
   now: Date,
@@ -25,7 +18,8 @@ export function buildSignalWecomMessage(
   const first = pages[0];
   const title = pages.length === 1 ? `${first.symbol} ${first.live.sideLabel}` : `${pages.length} 条信号`;
   const lines: string[] = [
-    `## 流动性扫描台 · ${WECOM_HEADLINE[kind]}`,
+    // Same wording as the mail subject, so the two channels read alike.
+    `## 流动性扫描台 · ${KIND_SUBJECT[kind]}`,
     `> ${escapeMarkdown(title)} · ${formatShanghai(now, false)}（上海）`,
     "",
   ];

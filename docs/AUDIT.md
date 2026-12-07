@@ -319,7 +319,7 @@
 | 改动 | 位置 | 处理 |
 |---|---|---|
 | 两级通知 | `server/tick.ts` | 抽出 `notifyStage()`，硬信号与入场各跑一次；去重键分别用 `hard:` / `entry:` 前缀，互不干扰。新增 `TickRecord.hardSignals`。 |
-| 分级标题 | `server/mail.ts`、`server/wecom.ts` | 邮件主题 `[Keyshot] 硬信号 · …` / `[Keyshot] 入场确认 · …`；企微 markdown 标题 `🔔 硬信号 · 等下一根确认` / `✅ 入场确认 · 可入场`。正文各带一句该阶段的含义。 |
+| 分级标题 | `server/mail.ts`、`server/wecom.ts` | 邮件主题 `[Keyshot] 硬信号 · …` / `[Keyshot] 入场确认 · …`；企微 markdown 标题 `## 流动性扫描台 · 硬信号` / `## 流动性扫描台 · 入场确认`，与邮件主题共用 `KIND_SUBJECT`，文案只在一处定义（2026-12-08 黄总要求两边一致，去掉了原先的 🔔 / ✅ 与尾缀）。正文各带一句该阶段的含义。 |
 | 硬信号正文 | `server/mail.ts` | 硬阶段还没有可成交入场，不再打印空的「入场」行。 |
 | 阶段开关 | `server/settings.ts`、`components/settings-panel.tsx` | 新增 `hardSignal`（可选，缺省为开）。面板「提醒阶段」区加「硬信号也提醒」，关掉后只剩入场那一条。旧设置没有该字段按开启处理。 |
 | 兼容 | `server/wecom.ts` | `sendEntryWecom` / `buildEntryWecomMessage` 保留为薄封装，指向新的分级实现。 |

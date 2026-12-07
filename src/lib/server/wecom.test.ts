@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildEntryWecomMessage, buildSignalWecomMessage, sendEntryWecom, sendWecomMessage } from "./wecom";
+import { buildSignalMail, KIND_SUBJECT } from "./mail";
 import { NOW, ssConfirmedMaterialized } from "./test-fixtures";
 
 const HOOK = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abcdef123456";
@@ -21,14 +22,17 @@ describe("enterprise wechat entry notification", () => {
     expect(text).not.toContain("undefined");
   });
 
-  it("labels the hard stage differently from the entry stage", () => {
+  it("uses the same stage wording as the mail subject", () => {
     const { page } = ssConfirmedMaterialized();
-    const hard = buildSignalWecomMessage([page], new Date(NOW), "硬信号");
-    const entry = buildSignalWecomMessage([page], new Date(NOW), "入场确认");
-    expect(hard).toContain("硬信号");
-    expect(hard).not.toContain("入场确认");
-    expect(entry).toContain("入场确认");
-    expect(entry).not.toContain("硬信号");
+    const now = new Date(NOW);
+    for (const kind of ["硬信号", "入场确认"] as const) {
+      const heading = buildSignalWecomMessage([page], now, kind).split("\n")[0];
+      expect(heading).toContain(kind);
+      // Identical stage label on both channels; no emoji or tail decorations.
+      expect(KIND_SUBJECT[kind]).toBe(kind);
+      expect(heading).toBe(`## 流动性扫描台 · ${kind}`);
+      expect(buildSignalMail([page], now, kind).subject).toContain(`[Keyshot] ${kind} ·`);
+    }
   });
 
   it("escapes markup from a symbol name", () => {
