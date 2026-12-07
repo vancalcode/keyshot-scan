@@ -80,6 +80,7 @@ export function signalSnapshotOf(
     follow: primary.follow,
     entryKind: primary.entryKind,
     entryTf: primary.entryTf,
+    entryTime: primary.entryTime,
   };
 }
 

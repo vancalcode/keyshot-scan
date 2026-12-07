@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chartLinesFor, chartMarkersFor, isSourceTimeframe, normalizeChartTf } from "./chart-filter";
+import { chartLinesFor, chartMarkersFor, isSourceTimeframe, isTradeTimeframe, normalizeChartTf } from "./chart-filter";
 import type { ChartLevels } from "./types";
 
 const levels: ChartLevels = {
@@ -57,5 +57,21 @@ describe("chart filtering by source timeframe", () => {
     const fourHour = { ...levels, sourceTf: "4H" as const };
     expect(isSourceTimeframe(fourHour, "60m")).toBe(false);
     expect(chartLinesFor(fourHour, "1d").map((line) => line.kind)).toEqual(["eq"]);
+  });
+});
+
+describe("entry timeframe", () => {
+  it("draws the trade plan on the fill timeframe as well", () => {
+    const withEntry = {
+      ...levels,
+      entryTf: "15m" as const,
+      markers: [...levels.markers, { time: "2026-12-07 09:15:00", position: "belowBar" as const, text: "入场 C", kind: "entry" as const }],
+    };
+    expect(isTradeTimeframe(withEntry, "15m")).toBe(true);
+    expect(isTradeTimeframe(withEntry, "60m")).toBe(true);
+    expect(isTradeTimeframe(withEntry, "1d")).toBe(false);
+    expect(chartLinesFor(withEntry, "15m")).toHaveLength(4);
+    expect(chartMarkersFor(withEntry, "15m").map((marker) => marker.kind)).toContain("entry");
+    expect(chartMarkersFor(withEntry, "1d").map((marker) => marker.kind)).toEqual(["eq"]);
   });
 });

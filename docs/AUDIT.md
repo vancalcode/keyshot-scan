@@ -358,3 +358,10 @@
 - `src/components/chart-desk.tsx`：非信号周期明确提示「信号 K、入场、止损、目标都在 X 图上」。
 
 验证：148/148 测试、tsc、eslint、生产构建全过。
+
+### 详情页：15 分钟入场标记（2026-12-08）
+
+- 问题：XAU 的 ENTRY 卡片入场是在 15 分钟上取点（C），但详情页只有 60 分钟图有信号箭头/入场线，切到 15 分钟只剩等点，看不到入场，用户会以为入场周期和图表对不上。
+- 原因：`levelsFor` 只标 `sourceTf`（信号周期），没有记录成交 K 的周期和时间；`ChartLevels` 也没有 `entryTf`。
+- 修复：`Setup.entryTime` / `SignalSnapshot.entryTime` 记录成交 K 时间；`levelsFor` 在 ENTRY 栏追加 `kind="entry"` 标记（文本「入场 C/B/A」）并返回 `entryTf`；`chart-filter` 新增 `isTradeTimeframe()`——信号周期和入场周期两栏都画完整交易参数与入场标记，其他周期仍只画等点，并提示「信号 K 在 X 图，入场在 Y 图」。
+- 验证：XAU 现在 `levels.entryTf=15m`、标记含 `entry@2026-12-07 08:30:00 入场 C`；新增 analyze / chart-filter 用例；150/150 测试、tsc、eslint、build 全过。

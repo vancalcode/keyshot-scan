@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { chartLinesFor, chartMarkersFor, isSourceTimeframe } from "@/lib/chart-filter";
+import { chartLinesFor, chartMarkersFor, isTradeTimeframe } from "@/lib/chart-filter";
 import { tfLabel, trimPrice } from "@/lib/format";
 import { ema } from "@/lib/indicators";
 import { shanghaiToUtcMs, formatShanghai } from "@/lib/time";
@@ -218,7 +218,7 @@ export function ChartDesk({
           time,
           position: marker.position,
           shape: marker.kind === "signal" ? (marker.position === "belowBar" ? "arrowUp" : "arrowDown") : "circle",
-          color: marker.kind === "signal" ? "#1b1815" : "#8a5a12",
+          color: marker.kind === "signal" ? "#1b1815" : marker.kind === "entry" ? "#2f5270" : "#8a5a12",
           text: marker.text,
         });
       }
@@ -269,9 +269,10 @@ export function ChartDesk({
       ) : (
         <div ref={host} className="h-[420px] w-full rounded-xl border border-line bg-paper lg:h-[620px]" />
       )}
-      {levels?.sourceTf && !isSourceTimeframe(levels, tf) ? (
+      {levels?.sourceTf && !isTradeTimeframe(levels, tf) ? (
         <p className="mt-2 text-[11px] leading-5 text-muted">
-          当前是 {tfLabel(tf)} 图，这里只显示等点。信号 K、入场、止损、目标都在 {tfLabel(levels.sourceTf)} 图上——切到那一栏才看得到。
+          当前是 {tfLabel(tf)} 图，这里只显示等点。信号 K 在 {tfLabel(levels.sourceTf)} 图
+          {levels.entryTf ? `，入场在 ${tfLabel(levels.entryTf)} 图` : ""}——切到对应那一栏才看得到。
         </p>
       ) : null}
       <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-muted">

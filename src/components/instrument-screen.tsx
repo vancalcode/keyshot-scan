@@ -50,8 +50,8 @@ function historyOutcomeLabel(item: SignalHistoryItem): string {
 
 /**
  * Entry/hard-signal numbers with the timeframe that owns each one spelled out.
- * The signal K and its chart markers live on `sourceTf`; the fill is merely
- * refined on a smaller frame, which is why a 5m chart shows no signal marker.
+ * The signal K and its markers live on `sourceTf`; a refined fill lives on the
+ * smaller `entryTf`, so its entry marker is drawn on that smaller chart.
  */
 function TradePlan({
   signal,
@@ -83,7 +83,7 @@ function TradePlan({
             <dt className="text-[11px] text-muted">入场价</dt>
             <dd className="num mt-0.5 text-[15px] font-medium text-ink">{trimPrice(signal.entry)}</dd>
             <dd className="mt-0.5 text-[11px] leading-4 text-muted">
-              {signal.entryKind && fillTf ? `从 ${fillTf} 小周期找更好的成交点，不是新的信号` : "取确认 K 的收盘价"}
+              {signal.entryKind && fillTf ? `从 ${fillTf} 小周期找更好的成交点，入场标记画在 ${fillTf} 图上` : "取确认 K 的收盘价"}
             </dd>
           </div>
         ) : null}

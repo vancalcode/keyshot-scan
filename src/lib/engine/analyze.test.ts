@@ -387,3 +387,42 @@ describe("A-share risk notes", () => {
     expect(result.tags).toContain("T+1 不能当日平");
   });
 });
+
+describe("entry timeframe markers", () => {
+  it("marks the refined fill candle and exposes its timeframe to the chart", () => {
+    const input = ssInput({ nextClose: 13795 });
+    const minute = (time: string, open: number, high: number, low: number, close: number): Bar => ({
+      contract: "SS2701",
+      timeframe: "15m",
+      time,
+      open,
+      high,
+      low,
+      close,
+      volume: 1,
+      confirm: true,
+      source: "sina",
+    });
+    const result = analyzeInstrument({
+      ...input,
+      barsByTf: {
+        ...input.barsByTf,
+        "15m": [
+          minute("2026-12-04 22:15:00", 13770, 13795, 13750, 13780),
+          minute("2026-12-04 22:30:00", 13780, 13800, 13735, 13790),
+          minute("2026-12-04 22:45:00", 13790, 13805, 13780, 13795),
+        ],
+      },
+    });
+    expect(result.column).toBe("ENTRY");
+    expect(result.primary?.entryKind).toBe("C");
+    expect(result.primary?.entryTf).toBe("15m");
+    expect(result.primary?.entryTime).toBe("2026-12-04 22:30:00");
+    expect(result.primary?.entry).toBe(13790);
+    expect(result.levels?.sourceTf).toBe("60m");
+    expect(result.levels?.entryTf).toBe("15m");
+    const entryMarker = (result.levels?.markers ?? []).find((marker) => marker.kind === "entry");
+    expect(entryMarker?.time).toBe("2026-12-04 22:30:00");
+    expect(entryMarker?.text).toContain("入场");
+  });
+});

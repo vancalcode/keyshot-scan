@@ -226,7 +226,17 @@ function levelsFor(setup: Setup | null, column: ColumnStatus): ChartLevels | nul
         planned: target.kind === "planned",
       });
     }
-    return { lines, markers, sourceTf: setup.eqTf };
+    // The fill candle is its own marker: with a 15m refinement it lives on the
+    // 15m chart, not on the 1H/60m chart that owns the signal.
+    if (setup.entryTime && setup.entryTime !== setup.signalTime) {
+      markers.push({
+        time: setup.entryTime,
+        position,
+        text: setup.entryKind ? `入场 ${setup.entryKind}` : "入场",
+        kind: "entry",
+      });
+    }
+    return { lines, markers, sourceTf: setup.eqTf, entryTf: setup.entryTf };
   }
   if (!fired) {
     const watch = setup.observation ?? setup.eqPrice;
@@ -593,6 +603,7 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
       entry: entryPoint?.price ?? confirmPrice,
       entryKind: entryPoint?.kind,
       entryTf: entryPoint?.tf,
+      entryTime: entryPoint?.time ?? confirmTime,
     };
   }
 

@@ -150,6 +150,8 @@ export interface Setup {
   /** Small-timeframe fill refinement C > B > A. Display/score only. */
   entryKind?: import("./engine/entry").EntryKind;
   entryTf?: Timeframe;
+  /** Bar time of the fill candle (on `entryTf`, or the confirming bar's frame). */
+  entryTime?: string;
 }
 
 /**
@@ -179,6 +181,7 @@ export interface SignalSnapshot {
   follow?: import("./engine/follow").FollowState;
   entryKind?: import("./engine/entry").EntryKind;
   entryTf?: Timeframe;
+  entryTime?: string;
 }
 
 export interface DirectionBias {
@@ -202,7 +205,7 @@ export interface ChartMarker {
   time: string;
   position: "aboveBar" | "belowBar";
   text: string;
-  kind: "eq" | "sweep" | "signal";
+  kind: "eq" | "sweep" | "signal" | "entry";
 }
 
 export interface PriceLine {
@@ -217,6 +220,8 @@ export interface ChartLevels {
   markers: ChartMarker[];
   /** Timeframe the signal was found on. Lines still draw on other timeframes. */
   sourceTf?: Timeframe;
+  /** Smaller timeframe that owns the refined fill; its chart shows the entry too. */
+  entryTf?: Timeframe;
 }
 
 export interface Candle {
