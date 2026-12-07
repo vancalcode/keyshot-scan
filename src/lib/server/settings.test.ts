@@ -21,6 +21,15 @@ describe("notification settings", () => {
     expect(DEFAULT_NOTIFICATION_SETTINGS.wecomWebhook).toBe("");
   });
 
+  it("reads a missing hard-signal flag as on, so old settings keep notifying", () => {
+    expect(DEFAULT_NOTIFICATION_SETTINGS.hardSignal).toBe(true);
+    // Settings saved before the hard-signal stage existed have no flag.
+    expect(sanitizeNotificationSettings({ email: true, wecom: true, wecomWebhook: "" })?.hardSignal).toBe(true);
+    expect(
+      sanitizeNotificationSettings({ email: true, wecom: true, hardSignal: false, wecomWebhook: "" })?.hardSignal,
+    ).toBe(false);
+  });
+
   it("only accepts a qyapi group-robot webhook", () => {
     expect(validWebhook(HOOK)).toBe(true);
     expect(validWebhook("")).toBe(true);

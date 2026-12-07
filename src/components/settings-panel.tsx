@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 interface SettingsView {
   email: boolean;
   wecom: boolean;
+  /** Also notify when a signal first lands on the hard board. */
+  hardSignal: boolean;
   /** Masked; the server never sends the full webhook key to the browser. */
   wecomWebhook: string;
   emailConfigured: boolean;
@@ -15,7 +17,18 @@ interface SettingsView {
 interface Draft {
   email: boolean;
   wecom: boolean;
+  hardSignal: boolean;
   wecomWebhook: string;
+}
+
+function draftOf(payload: SettingsView): Draft {
+  return {
+    email: payload.email,
+    wecom: payload.wecom,
+    // Old saved settings predate the stage; the server reads a missing flag as on.
+    hardSignal: payload.hardSignal ?? true,
+    wecomWebhook: payload.wecomWebhook,
+  };
 }
 
 export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -38,7 +51,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
         if (!response.ok) throw new Error("设置没有读到");
         const payload = (await response.json()) as SettingsView;
         if (!cancelled) {
-          setDraft({ email: payload.email, wecom: payload.wecom, wecomWebhook: payload.wecomWebhook });
+          setDraft(draftOf(payload));
           setConfig({
             emailConfigured: payload.emailConfigured,
             wecomConfigured: payload.wecomConfigured,
@@ -75,7 +88,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
         });
         const payload = (await response.json()) as SettingsView & { error?: string };
         if (!response.ok) throw new Error(payload.error ?? "设置没有保存");
-        setDraft({ email: payload.email, wecom: payload.wecom, wecomWebhook: payload.wecomWebhook });
+        setDraft(draftOf(payload));
         setConfig({
           emailConfigured: payload.emailConfigured,
           wecomConfigured: payload.wecomConfigured,
@@ -140,7 +153,27 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
                 />
               </div>
               <p className="mt-2 text-[11px] leading-5 text-muted">
-                信号第一次进入【入场】栏时按这里选中的方式提醒；同一根信号 K 只提醒一次。信号结束邮件同样受「邮件」开关控制。
+                上面两个是「用哪个渠道发」。信号第一次进入【入场】栏时按选中的渠道提醒，同一根信号 K 只提醒一次；信号结束邮件同样受「邮件」开关控制。
+              </p>
+            </div>
+
+            <div>
+              <h3 className="mb-2 text-[12px] font-semibold tracking-wide text-muted">提醒阶段</h3>
+              <div className="divide-y divide-line-soft rounded-lg border border-line bg-paper">
+                <Toggle
+                  label="硬信号也提醒"
+                  note={
+                    draft.hardSignal
+                      ? "信号 K 刚收盘就发一条（标题「硬信号 · 等下一根确认」），入场时再发一条"
+                      : "只在第一次进入【入场】栏时发（标题「入场确认 · 可入场」）"
+                  }
+                  checked={draft.hardSignal}
+                  disabled={saving}
+                  onChange={() => void save({ ...draft, hardSignal: !draft.hardSignal })}
+                />
+              </div>
+              <p className="mt-2 text-[11px] leading-5 text-muted">
+                两个阶段各自去重：同一根信号 K 最多两条消息，先「硬信号」后「入场确认」。关掉这一项就只有入场那一条。
               </p>
             </div>
 

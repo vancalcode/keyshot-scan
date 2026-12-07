@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildEntryWecomMessage, sendEntryWecom, sendWecomMessage } from "./wecom";
+import { buildEntryWecomMessage, buildSignalWecomMessage, sendEntryWecom, sendWecomMessage } from "./wecom";
 import { NOW, ssConfirmedMaterialized } from "./test-fixtures";
 
 const HOOK = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abcdef123456";
@@ -19,6 +19,16 @@ describe("enterprise wechat entry notification", () => {
     expect(text).toContain("首次识别入场：2026-12-07 10:00");
     expect(text).toContain("/instruments/fut.SS?contract=SS2701");
     expect(text).not.toContain("undefined");
+  });
+
+  it("labels the hard stage differently from the entry stage", () => {
+    const { page } = ssConfirmedMaterialized();
+    const hard = buildSignalWecomMessage([page], new Date(NOW), "硬信号");
+    const entry = buildSignalWecomMessage([page], new Date(NOW), "入场确认");
+    expect(hard).toContain("硬信号");
+    expect(hard).not.toContain("入场确认");
+    expect(entry).toContain("入场确认");
+    expect(entry).not.toContain("硬信号");
   });
 
   it("escapes markup from a symbol name", () => {

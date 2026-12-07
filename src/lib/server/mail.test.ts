@@ -23,6 +23,19 @@ describe("signal mail", () => {
     expect(content.text).not.toContain("undefined");
   });
 
+  it("tells a hard signal apart from an entry confirmation", () => {
+    const now = new Date(NOW);
+    const hard = buildSignalMail([page], now, "硬信号");
+    const entry = buildSignalMail([page], now, "入场确认");
+    expect(hard.subject).toContain("硬信号");
+    expect(hard.subject).not.toContain("入场确认");
+    expect(entry.subject).toContain("入场确认");
+    expect(entry.subject).not.toContain("硬信号");
+    // The hard stage has no tradable entry yet, so the body says so.
+    expect(hard.text).toContain("下一根还没确认");
+    expect(entry.text).toContain("可以入场");
+  });
+
   it("escapes markup coming from a symbol name", () => {
     const evil = { ...page, symbol: '<b onclick="x">坏</b>' };
     const content = buildSignalMail([evil], new Date(NOW));

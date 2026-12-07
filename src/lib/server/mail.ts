@@ -69,6 +69,25 @@ export interface Line {
   value: string;
 }
 
+/**
+ * Two notification stages, both deduped per signal key:
+ * - 硬信号: the signal candle closed and the setup just landed on the hard board.
+ *   The next bar has not closed yet, so there is no entry price to trade.
+ * - 入场确认: the next close held the signal candle's close, so the setup is
+ *   tradable and carries that close as its entry.
+ */
+export type NotifyKind = "硬信号" | "入场确认";
+
+export const KIND_SUBJECT: Record<NotifyKind, string> = {
+  硬信号: "硬信号",
+  入场确认: "入场确认",
+};
+
+const KIND_HINT: Record<NotifyKind, string> = {
+  硬信号: "信号 K 刚收盘，下一根还没确认；同一根信号 K 的硬信号只提醒一次。",
+  入场确认: "下一根收盘没破信号 K 收盘，可以入场；同一根信号 K 的首次入场只提醒一次。",
+};
+
 export function detailLines(page: InstrumentPageData): Line[] {
   const signal = page.live.signal;
   const lines: Line[] = [];
@@ -91,7 +110,9 @@ export function detailLines(page: InstrumentPageData): Line[] {
           : signal.signalTime,
       });
     }
-    lines.push({ label: "入场", value: price(signal.entry) });
+    // On the hard board the setup is not tradable yet: the entry and the
+    // first-seen clock only exist once the next close confirms.
+    if (signal.entry != null) lines.push({ label: "入场", value: price(signal.entry) });
     if (signal.entryFirstAt) lines.push({ label: "首次识别入场", value: signal.entryFirstAt });
     lines.push({ label: "止损", value: price(signal.stop) });
     if (signal.targets.length > 0) {
@@ -112,21 +133,24 @@ export function detailLines(page: InstrumentPageData): Line[] {
 export function buildSignalMail(
   pages: InstrumentPageData[],
   now: Date,
-  kind: "硬信号" | "入场确认" = "硬信号",
+  kind: NotifyKind = "硬信号",
 ): MailContent {
   const first = pages[0];
+  // The two stages share one mail template but must be distinguishable at a
+  // glance in an inbox, so the subject carries a tagged prefix and the body
+  // spells out what the stage means.
   const subject =
     pages.length === 1
-      ? `[Keyshot] ${kind} · ${first.symbol} ${first.live.sideLabel} · ${formatShanghai(now, false).slice(5)}`
-      : `[Keyshot] ${kind} ${pages.length} 条 · ${formatShanghai(now, false).slice(5)}`;
+      ? `[Keyshot] ${KIND_SUBJECT[kind]} · ${first.symbol} ${first.live.sideLabel} · ${formatShanghai(now, false).slice(5)}`
+      : `[Keyshot] ${KIND_SUBJECT[kind]} ${pages.length} 条 · ${formatShanghai(now, false).slice(5)}`;
   const textLines: string[] = [
-    `流动性扫描台 · ${kind}提醒（${formatShanghai(now, false)} 上海）`,
-    "同一根信号 K 的首次入场只提醒一次；换了合约或出现新的信号 K 才会再发。",
+    `流动性扫描台 · ${KIND_SUBJECT[kind]}提醒（${formatShanghai(now, false)} 上海）`,
+    KIND_HINT[kind],
     "",
   ];
   const htmlBlocks: string[] = [
-    `<p style="margin:0 0 4px;font-size:15px;font-weight:600">流动性扫描台 · ${kind}提醒</p>`,
-    `<p style="margin:0 0 12px;color:#666;font-size:12px">扫描时间 ${esc(formatShanghai(now, false))}（上海）· 同一信号不重复提醒</p>`,
+    `<p style="margin:0 0 4px;font-size:15px;font-weight:600">${esc(KIND_SUBJECT[kind])} · 提醒</p>`,
+    `<p style="margin:0 0 12px;color:#666;font-size:12px">扫描时间 ${esc(formatShanghai(now, false))}（上海）· ${esc(KIND_HINT[kind])}</p>`,
   ];
   pages.forEach((page, index) => {
     const link = pageUrl(page.id, page.contract);
@@ -168,7 +192,7 @@ function recipients(): { from: string; to: string } {
 export async function sendSignalMail(
   pages: InstrumentPageData[],
   now = new Date(),
-  kind: "硬信号" | "入场确认" = "硬信号",
+  kind: NotifyKind = "硬信号",
 ): Promise<MailResult> {
   if (pages.length === 0) return { ok: true };
   if (!mailConfigured()) return { ok: false, error: "没有配置 SMTP_USER / SMTP_PASS" };

@@ -1,6 +1,6 @@
 import type { InstrumentPageData } from "../market/present";
 import { formatShanghai } from "../time";
-import { detailLines, pageUrl, type MailResult } from "./mail";
+import { detailLines, pageUrl, type MailResult, type NotifyKind } from "./mail";
 import { validWebhook } from "./settings";
 
 /** Enterprise WeChat group robot. One POST per tick, deduped by the signal key. */
@@ -10,11 +10,22 @@ function escapeMarkdown(value: string): string {
   return value.replace(/[&<>]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[char] ?? char);
 }
 
-export function buildEntryWecomMessage(pages: InstrumentPageData[], now: Date): string {
+// The heading is the only thing that tells the two stages apart inside a chat
+// window, so it leads with the stage name and a distinct marker.
+const WECOM_HEADLINE: Record<NotifyKind, string> = {
+  硬信号: "🔔 硬信号 · 等下一根确认",
+  入场确认: "✅ 入场确认 · 可入场",
+};
+
+export function buildSignalWecomMessage(
+  pages: InstrumentPageData[],
+  now: Date,
+  kind: NotifyKind = "入场确认",
+): string {
   const first = pages[0];
   const title = pages.length === 1 ? `${first.symbol} ${first.live.sideLabel}` : `${pages.length} 条信号`;
   const lines: string[] = [
-    `## 流动性扫描台 · 入场确认`,
+    `## 流动性扫描台 · ${WECOM_HEADLINE[kind]}`,
     `> ${escapeMarkdown(title)} · ${formatShanghai(now, false)}（上海）`,
     "",
   ];
@@ -50,10 +61,16 @@ export async function sendWecomMessage(text: string, webhook: string): Promise<W
   }
 }
 
-export async function sendEntryWecom(
+export async function sendSignalWecom(
   pages: InstrumentPageData[],
   now: Date,
   webhook: string,
+  kind: NotifyKind = "入场确认",
 ): Promise<WecomResult> {
-  return sendWecomMessage(buildEntryWecomMessage(pages, now), webhook);
+  return sendWecomMessage(buildSignalWecomMessage(pages, now, kind), webhook);
 }
+
+/** Kept for callers that only ever push entry confirmations. */
+export const sendEntryWecom = sendSignalWecom;
+export const buildEntryWecomMessage = (pages: InstrumentPageData[], now: Date) =>
+  buildSignalWecomMessage(pages, now, "入场确认");

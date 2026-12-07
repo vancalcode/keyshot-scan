@@ -7,15 +7,15 @@ import { formatShanghai } from "../time";
 import type { BoardSnapshot, ColumnStatus, Instrument, WorkbenchRow } from "../types";
 import { emptyWatchlistPatch, mergeWatchlist } from "../watchlist-edit";
 import { recordEntryRows, stampEntryPage } from "./entry-first";
-import { mailMaxPerDay, sendSignalClosedMail, sendSignalMail, type MailResult } from "./mail";
-import { DEFAULT_NOTIFICATION_SETTINGS, resolveWebhook } from "./settings";
+import { mailMaxPerDay, sendSignalClosedMail, sendSignalMail, type MailResult, type NotifyKind } from "./mail";
+import { DEFAULT_NOTIFICATION_SETTINGS, resolveWebhook, type NotificationSettings } from "./settings";
 import type { SignalRecord, TickRecord, TickStore } from "./store";
-import { sendEntryWecom, type WecomResult } from "./wecom";
+import { sendSignalWecom, type WecomResult } from "./wecom";
 
 export type Scanner = (ids: string[], universe: Instrument[], deadlineMs: number) => Promise<ScanPayload>;
-export type Mailer = (pages: InstrumentPageData[], now: Date, kind?: "硬信号" | "入场确认") => Promise<MailResult>;
+export type Mailer = (pages: InstrumentPageData[], now: Date, kind?: NotifyKind) => Promise<MailResult>;
 export type ClosedMailer = (records: SignalRecord[], now: Date) => Promise<MailResult>;
-export type WecomNotifier = (pages: InstrumentPageData[], now: Date, webhook: string) => Promise<WecomResult>;
+export type WecomNotifier = (pages: InstrumentPageData[], now: Date, webhook: string, kind?: NotifyKind) => Promise<WecomResult>;
 
 export interface TickInput {
   now: Date;
@@ -36,6 +36,78 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+interface StageResult {
+  mailed: number;
+  notified: number;
+  count: number;
+}
+
+/**
+ * One notification stage. Both stages share the dedupe machinery and only
+ * differ in the column they watch and the `hard:` / `entry:` key prefix, so a
+ * signal can fire once as a hard signal and again once it becomes an entry.
+ */
+async function notifyStage(
+  kind: NotifyKind,
+  prefix: string,
+  pages: InstrumentPageData[],
+  now: Date,
+  store: TickStore,
+  settings: NotificationSettings,
+  webhook: string | null,
+  mailer: Mailer,
+  wecomNotifier: WecomNotifier,
+  errors: string[],
+): Promise<StageResult> {
+  const notifyKeys = pages.map((page) => `${prefix}${page.live.signal?.key}`);
+  let seen = new Set<string>();
+  if (notifyKeys.length > 0) {
+    seen = await store.getSignalKeys(notifyKeys).catch(() => new Set<string>());
+  }
+  const fresh = pages.filter((page) => !seen.has(`${prefix}${page.live.signal?.key}`));
+  const result: StageResult = { mailed: 0, notified: 0, count: fresh.length };
+  if (fresh.length === 0) return result;
+
+  const sent: boolean[] = [];
+  const freshKeys = fresh.map((page) => page.live.signal?.key ?? "").filter(Boolean);
+  if (settings.email) {
+    const day = shanghaiToday(now).replace(/-/g, "");
+    const count = await store.incrMailCount(day).catch(() => 0);
+    if (count > mailMaxPerDay()) {
+      errors.push(`今天的邮件数到了上限（${mailMaxPerDay()}），这条${kind}没有发`);
+    } else {
+      const mail = await mailer(fresh, now, kind).catch((error) => ({
+        ok: false,
+        error: errorText(error, "邮件发送失败"),
+      }));
+      if (mail.ok) {
+        result.mailed = fresh.length;
+        sent.push(true);
+      } else {
+        errors.push(`${kind}邮件没发出去：${mail.error ?? "未知原因"}`);
+      }
+    }
+  }
+  if (settings.wecom && webhook) {
+    const push = await wecomNotifier(fresh, now, webhook, kind).catch((error) => ({
+      ok: false,
+      error: errorText(error, "企业微信通知失败"),
+    }));
+    if (push.ok) {
+      result.notified = fresh.length;
+      sent.push(true);
+    } else {
+      errors.push(`${kind}企业微信通知没发出去：${push.error ?? "未知原因"}`);
+    }
+  }
+  if (sent.some(Boolean)) {
+    // Mark both the staged key and the legacy raw signal key: a rolled contract
+    // or a new signal candle still produces a fresh notification.
+    await store.markSignals([...notifyKeys, ...freshKeys], formatShanghai(now, false)).catch(() => {});
+  }
+  return result;
+}
+
 /**
  * One background pass: scan only the groups that are in session, cache every
  * page, merge into the last board, and e-mail hard signals that were not seen
@@ -48,7 +120,7 @@ export async function runTick({
   scan,
   mailer = sendSignalMail,
   closedMailer = sendSignalClosedMail,
-  wecomNotifier = sendEntryWecom,
+  wecomNotifier = sendSignalWecom,
   groupDeadlineMs = 45_000,
   totalBudgetMs = 240_000,
 }: TickInput): Promise<TickRecord> {
@@ -146,59 +218,28 @@ export async function runTick({
     await recordEntryRows(rows, store, now);
     for (const page of pages.values()) await stampEntryPage(page, store);
 
-    // Notification moment = the first time this signal lands in ENTRY, not the
-    // moment the hard signal appeared. The `entry:` prefix keeps this dedupe
-    // separate from the historical raw signal key.
-    const entries = [...pages.values()].filter((page) => page.live.column === "ENTRY" && page.live.signal);
-    const notifyKeys = entries.map((page) => `entry:${page.live.signal?.key}`);
-    let seen = new Set<string>();
-    if (notifyKeys.length > 0) {
-      seen = await store.getSignalKeys(notifyKeys).catch(() => new Set<string>());
-    }
-    const fresh = entries.filter((page) => !seen.has(`entry:${page.live.signal?.key}`));
-    let mailed = 0;
-    let notified = 0;
-    if (fresh.length > 0) {
-      const sent: boolean[] = [];
-      const freshKeys = fresh.map((page) => page.live.signal?.key ?? "").filter(Boolean);
-      if (settings.email) {
-        const day = shanghaiToday(now).replace(/-/g, "");
-        const count = await store.incrMailCount(day).catch(() => 0);
-        if (count > mailMaxPerDay()) {
-          errors.push(`今天的邮件数到了上限（${mailMaxPerDay()}），这条入场确认没有发`);
-        } else {
-          const result = await mailer(fresh, now, "入场确认").catch((error) => ({
-            ok: false,
-            error: errorText(error, "邮件发送失败"),
-          }));
-          if (result.ok) {
-            mailed = fresh.length;
-            sent.push(true);
-          } else {
-            errors.push(`入场确认邮件没发出去：${result.error ?? "未知原因"}`);
-          }
-        }
-      }
-      if (settings.wecom && webhook) {
-        const result = await wecomNotifier(fresh, now, webhook).catch((error) => ({
-          ok: false,
-          error: errorText(error, "企业微信通知失败"),
-        }));
-        if (result.ok) {
-          notified = fresh.length;
-          sent.push(true);
-        } else {
-          errors.push(`企业微信通知没发出去：${result.error ?? "未知原因"}`);
-        }
-      }
-      if (sent.some(Boolean)) {
-        // Mark both the new entry key and the legacy signal key: a rolled
-        // contract or a new signal candle still produces a fresh notification.
-        await store
-          .markSignals([...notifyKeys, ...freshKeys], formatShanghai(now, false))
-          .catch(() => {});
-      }
-    }
+    // Notification moments, each deduped on its own prefix:
+    // - `hard:` the signal candle just closed and the setup landed on the hard
+    //   board (next bar not confirmed yet, so no tradable entry);
+    // - `entry:` the next close held the signal close, so it is tradable.
+    // A signal therefore announces twice at most: once per stage.
+    const hardPages = [...pages.values()].filter((page) => page.live.column === "HARD_SIGNAL" && page.live.signal);
+    const entryPages = [...pages.values()].filter((page) => page.live.column === "ENTRY" && page.live.signal);
+
+    const hardStage = settings.hardSignal !== false
+      ? await notifyStage(
+          "硬信号", "hard:", hardPages, now, store, settings, webhook, mailer, wecomNotifier, errors,
+        )
+      : { mailed: 0, notified: 0, count: 0 };
+    const entryStage = await notifyStage(
+      "入场确认", "entry:", entryPages, now, store, settings, webhook, mailer, wecomNotifier, errors,
+    );
+
+    const mailed = hardStage.mailed + entryStage.mailed;
+    const notified = hardStage.notified + entryStage.notified;
+    const freshCount = hardStage.count + entryStage.count;
+    const entries = entryPages;
+    const hardSignals = hardPages;
 
     // Signal journal: open, refresh, and close hard signals so the outcomes can
     // be reviewed later. A signal that left the hard column this tick is closed
@@ -294,7 +335,8 @@ export async function runTick({
       groups,
       scanned,
       hard: rows.filter((row) => row.column === "HARD_SIGNAL" || row.column === "ENTRY").length,
-      newSignals: fresh.length,
+      hardSignals: hardSignals.length,
+      newSignals: freshCount,
       mailed,
       notified,
       entries: entries.length,

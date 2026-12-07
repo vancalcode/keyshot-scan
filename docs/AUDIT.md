@@ -311,3 +311,17 @@
 | 详情页文案 | `components/instrument-screen.tsx` | 补 ENTRY 栏的 headline（原来落到"缺数据"），作废条件在 ENTRY 时也取实时值。 |
 
 **验证**：`npm test` **131/131**（新增通知设置、企微消息、首次入场时钟、API 掩码、tick 通道开关与去重）；`tsc --noEmit` 零错误；`eslint .` 零告警；`npm run build` 成功。
+
+### 8.14 硬信号阶段也发通知，标题分级（2026-12-08，黄总要求）
+
+**需求**：进入【硬信号】栏也发通知，标题要和【入场】区分开。
+
+| 改动 | 位置 | 处理 |
+|---|---|---|
+| 两级通知 | `server/tick.ts` | 抽出 `notifyStage()`，硬信号与入场各跑一次；去重键分别用 `hard:` / `entry:` 前缀，互不干扰。新增 `TickRecord.hardSignals`。 |
+| 分级标题 | `server/mail.ts`、`server/wecom.ts` | 邮件主题 `[Keyshot] 硬信号 · …` / `[Keyshot] 入场确认 · …`；企微 markdown 标题 `🔔 硬信号 · 等下一根确认` / `✅ 入场确认 · 可入场`。正文各带一句该阶段的含义。 |
+| 硬信号正文 | `server/mail.ts` | 硬阶段还没有可成交入场，不再打印空的「入场」行。 |
+| 阶段开关 | `server/settings.ts`、`components/settings-panel.tsx` | 新增 `hardSignal`（可选，缺省为开）。面板「提醒阶段」区加「硬信号也提醒」，关掉后只剩入场那一条。旧设置没有该字段按开启处理。 |
+| 兼容 | `server/wecom.ts` | `sendEntryWecom` / `buildEntryWecomMessage` 保留为薄封装，指向新的分级实现。 |
+
+**验证**：`npm test` **136/136**（新增硬信号→入场两级去重、单 tick 两阶段分桶、阶段开关、邮件与企微标题区分、旧设置默认值）；`tsc --noEmit` 零错误；`eslint .` 零告警。

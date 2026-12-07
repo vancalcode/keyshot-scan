@@ -146,20 +146,96 @@ describe("entry notifications", () => {
     expect(wecom).toHaveBeenCalledTimes(1);
   });
 
-  it("never notifies a hard signal that has not entered yet", async () => {
+  it("notifies a hard signal once, then again when it becomes an entry", async () => {
     const store = createMemoryStore();
     await store.setNotifySettings({ email: false, wecom: true, wecomWebhook: HOOK });
     const { row, page } = ssConfirmedMaterialized();
     const hardPage: InstrumentPageData = { ...page, live: { ...page.live, column: "HARD_SIGNAL" } };
-    const wecom = vi.fn(async () => ({ ok: true }));
-    const result = await runTick({
+    const hardRow: WorkbenchRow = { ...row, column: "HARD_SIGNAL" };
+    const wecom = vi.fn(async (_pages: InstrumentPageData[], _now: Date, _hook: string, kind?: string) => ({ ok: true, kind }));
+    const mailer = vi.fn(async () => ({ ok: true }));
+
+    // Stage 1: still on the hard board, next bar unconfirmed.
+    const first = await runTick({
+      now: MONDAY_MORNING,
+      store,
+      scan: async () => payloadOf(hardPage, hardRow),
+      mailer,
+      wecomNotifier: wecom,
+    });
+    expect(first.notified).toBe(1);
+    expect(first.hardSignals).toBe(1);
+    expect(wecom.mock.calls[0][3]).toBe("硬信号");
+    expect(mailer).not.toHaveBeenCalled();
+    // No tradable entry yet, so no first-seen clock.
+    expect(hardPage.live.signal?.entryFirstAt).toBeUndefined();
+
+    // Repeat tick on the same bar stays quiet.
+    const again = await runTick({
+      now: MONDAY_MORNING,
+      store,
+      scan: async () => payloadOf(hardPage, hardRow),
+      mailer,
+      wecomNotifier: wecom,
+    });
+    expect(again.notified).toBe(0);
+    expect(wecom).toHaveBeenCalledTimes(1);
+
+    // Stage 2: the next close holds, so the same signal now notifies as entry.
+    const second = await runTick({ now: MONDAY_MORNING, store, scan: async () => payloadOf(page, row), mailer, wecomNotifier: wecom });
+    expect(second.notified).toBe(1);
+    expect(wecom).toHaveBeenCalledTimes(2);
+    expect(wecom.mock.calls[1][3]).toBe("入场确认");
+    expect(page.live.signal?.entryFirstAt).toBe("2026-12-07 10:00");
+  });
+
+  it("keeps the two stages in separate dedupe buckets on one tick", async () => {
+    const store = createMemoryStore();
+    await store.setNotifySettings({ email: true, wecom: false, wecomWebhook: HOOK });
+    const { row, page } = ssConfirmedMaterialized();
+    const hardPage: InstrumentPageData = { ...page, live: { ...page.live, column: "HARD_SIGNAL" } };
+    const hardRow: WorkbenchRow = { ...row, column: "HARD_SIGNAL" };
+    // One tick carrying a hard signal and an entry for two different symbols.
+    const other: InstrumentPageData = {
+      ...page,
+      id: "fut.JD",
+      contract: "JD2701",
+      live: { ...page.live, signal: { ...page.live.signal!, key: "jd-key" } },
+    };
+    const mailer = vi.fn(async (_pages: InstrumentPageData[], _now: Date, kind?: string) => ({ ok: true, kind }));
+    const scan = async () => ({
+      board: { ...payloadOf(page, row).board, rows: [hardRow, { ...row, id: "fut.JD", column: "ENTRY" as const }] },
+      pages: new Map<string, InstrumentPageData>([
+        [hardPage.id, hardPage],
+        [other.id, other],
+      ]),
+    });
+    const result = await runTick({ now: MONDAY_MORNING, store, scan, mailer });
+    expect(result.mailed).toBe(2);
+    expect(mailer.mock.calls.map((call) => call[2]).sort()).toEqual(["入场确认", "硬信号"]);
+  });
+
+  it("skips the hard stage when the hard-signal switch is off", async () => {
+    const store = createMemoryStore();
+    await store.setNotifySettings({ email: true, wecom: false, hardSignal: false, wecomWebhook: HOOK });
+    const { row, page } = ssConfirmedMaterialized();
+    const hardPage: InstrumentPageData = { ...page, live: { ...page.live, column: "HARD_SIGNAL" } };
+    const mailer = vi.fn(async () => ({ ok: true }));
+
+    const hard = await runTick({
       now: MONDAY_MORNING,
       store,
       scan: async () => payloadOf(hardPage, { ...row, column: "HARD_SIGNAL" }),
-      wecomNotifier: wecom,
+      mailer,
     });
-    expect(result.notified).toBe(0);
-    expect(wecom).not.toHaveBeenCalled();
+    expect(hard.mailed).toBe(0);
+    expect(mailer).not.toHaveBeenCalled();
+
+    // The entry stage still fires on its own bucket.
+    const typed = vi.fn(async (_pages: InstrumentPageData[], _now: Date, kind?: string) => ({ ok: true, kind }));
+    const entry = await runTick({ now: MONDAY_MORNING, store, scan: async () => payloadOf(page, row), mailer: typed });
+    expect(entry.mailed).toBe(1);
+    expect(typed.mock.calls[0][2]).toBe("入场确认");
   });
 
   it("honours both switches and still records the clock when notifications are off", async () => {

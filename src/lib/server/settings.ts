@@ -6,6 +6,13 @@
 export interface NotificationSettings {
   email: boolean;
   wecom: boolean;
+  /**
+   * Also notify when a signal first lands on the hard board (next bar still
+   * unconfirmed). Turning this off keeps only the entry-stage notification.
+   * Optional so settings saved before this stage existed stay valid: undefined
+   * means on.
+   */
+  hardSignal?: boolean;
   /** Enterprise WeChat group-robot webhook. Empty means "use the env var". */
   wecomWebhook: string;
   updatedAt?: number;
@@ -14,6 +21,7 @@ export interface NotificationSettings {
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   email: true,
   wecom: true,
+  hardSignal: true,
   wecomWebhook: "",
 };
 
@@ -37,11 +45,14 @@ export function sanitizeNotificationSettings(raw: unknown): NotificationSettings
   if (!raw || typeof raw !== "object") return null;
   const item = raw as Partial<NotificationSettings> & { webhook?: unknown };
   if (typeof item.email !== "boolean" || typeof item.wecom !== "boolean") return null;
+  // Missing means "on": older saved settings predate the hard-signal stage.
+  const hardSignal = typeof item.hardSignal === "boolean" ? item.hardSignal : true;
   const rawWebhook = typeof item.wecomWebhook === "string" ? item.wecomWebhook.trim() : "";
   if (!validWebhook(rawWebhook)) return null;
   return {
     email: item.email,
     wecom: item.wecom,
+    hardSignal,
     wecomWebhook: rawWebhook,
     updatedAt: typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : undefined,
   };

@@ -60,6 +60,8 @@ export interface TickRecord {
   notified?: number;
   /** Signals sitting on the entry board this tick. */
   entries?: number;
+  /** Signals sitting on the hard-signal board this tick. */
+  hardSignals?: number;
   closed: number;
   archived?: number;
   errors: string[];
