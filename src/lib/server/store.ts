@@ -1,4 +1,6 @@
 import { Redis } from "@upstash/redis";
+import fs from "node:fs";
+import path from "node:path";
 import type { InstrumentPageData } from "../market/present";
 import type { BoardSnapshot, SignalOutcome } from "../types";
 import type { WatchlistPatch } from "../watchlist-edit";
@@ -118,7 +120,7 @@ export interface ArchiveRecord {
 }
 
 export interface TickStore {
-  readonly kind: "redis" | "memory";
+  readonly kind: "redis" | "memory" | "file";
   getWatchlist(): Promise<StoredWatchlist | null>;
   setWatchlist(patch: StoredWatchlist): Promise<void>;
   getBoard(): Promise<StoredBoard | null>;
@@ -279,96 +281,124 @@ export function createUpstashStore(redis: Redis): TickStore {
   };
 }
 
+/** Everything the memory store holds, so it can be snapshotted to disk. */
+interface StoreState {
+  watchlist: StoredWatchlist | null;
+  board: StoredBoard | null;
+  tick: TickRecord | null;
+  pages: Map<string, StoredPage>;
+  signals: Map<string, string>;
+  mail: Map<string, number>;
+  locks: Map<string, number>;
+  journal: Map<string, SignalRecord>;
+  archive: Map<string, ArchiveRecord>;
+  notifySettings: NotificationSettings;
+  entryFirst: Map<string, EntryFirstRecord>;
+}
+
+function emptyState(): StoreState {
+  return {
+    watchlist: null,
+    board: null,
+    tick: null,
+    pages: new Map(),
+    signals: new Map(),
+    mail: new Map(),
+    locks: new Map(),
+    journal: new Map(),
+    archive: new Map(),
+    notifySettings: { ...DEFAULT_NOTIFICATION_SETTINGS },
+    entryFirst: new Map(),
+  };
+}
+
 /** Local dev and tests: same contract, state dies with the process. */
 export function createMemoryStore(): TickStore {
-  let watchlist: StoredWatchlist | null = null;
-  let board: StoredBoard | null = null;
-  let tick: TickRecord | null = null;
-  const pages = new Map<string, StoredPage>();
-  const signals = new Map<string, string>();
-  const mail = new Map<string, number>();
-  const locks = new Map<string, number>();
-  const journal = new Map<string, SignalRecord>();
-  const archive = new Map<string, ArchiveRecord>();
-  let notifySettings: NotificationSettings = { ...DEFAULT_NOTIFICATION_SETTINGS };
-  const entryFirst = new Map<string, EntryFirstRecord>();
+  return memoryStoreFrom(emptyState());
+}
+
+/** The memory store over an explicit state object, so a disk copy can reuse it. */
+function memoryStoreFrom(state: StoreState): TickStore {
+  // Every mutation goes through `state`, never a copy: createFileStore holds the
+  // same object and snapshots it after each write, so local variables here would
+  // silently drop updates out of the saved file.
   return {
     kind: "memory",
     async getWatchlist() {
-      return watchlist;
+      return state.watchlist;
     },
     async setWatchlist(patch) {
-      watchlist = patch;
+      state.watchlist = patch;
     },
     async getBoard() {
-      return board;
+      return state.board;
     },
     async setBoard(next) {
-      board = { savedAt: Date.now(), board: next };
+      state.board = { savedAt: Date.now(), board: next };
     },
     async getPage(id) {
-      return pages.get(id) ?? null;
+      return state.pages.get(id) ?? null;
     },
     async putPages(next) {
       const savedAt = Date.now();
-      for (const [id, page] of next) pages.set(id, { savedAt, page });
+      for (const [id, page] of next) state.pages.set(id, { savedAt, page });
     },
     async getSignalKeys(keys) {
-      return new Set(keys.filter((key) => signals.has(key)));
+      return new Set(keys.filter((key) => state.signals.has(key)));
     },
     async markSignals(keys, at) {
-      for (const key of keys) signals.set(key, at);
+      for (const key of keys) state.signals.set(key, at);
     },
     async getTick() {
-      return tick;
+      return state.tick;
     },
     async setTick(record) {
-      tick = record;
+      state.tick = record;
     },
     async incrMailCount(day) {
-      const next = (mail.get(day) ?? 0) + 1;
-      mail.set(day, next);
+      const next = (state.mail.get(day) ?? 0) + 1;
+      state.mail.set(day, next);
       return next;
     },
     async acquireLock(name, ttlSec) {
-      const until = locks.get(name) ?? 0;
+      const until = state.locks.get(name) ?? 0;
       if (until > Date.now()) return false;
-      locks.set(name, Date.now() + ttlSec * 1000);
+      state.locks.set(name, Date.now() + ttlSec * 1000);
       return true;
     },
     async releaseLock(name) {
-      locks.delete(name);
+      state.locks.delete(name);
     },
     async getJournal() {
-      return [...journal.values()].sort((a, b) => b.openedAtMs - a.openedAtMs);
+      return [...state.journal.values()].sort((a, b) => b.openedAtMs - a.openedAtMs);
     },
     async upsertJournal(record) {
-      journal.set(record.key, record);
+      state.journal.set(record.key, record);
     },
     async getArchive() {
-      return [...archive.values()].sort((a, b) => b.closedAtMs - a.closedAtMs);
+      return [...state.archive.values()].sort((a, b) => b.closedAtMs - a.closedAtMs);
     },
     async addArchive(record) {
-      if (!archive.has(record.key)) archive.set(record.key, record);
+      if (!state.archive.has(record.key)) state.archive.set(record.key, record);
     },
     async getNotifySettings() {
-      return { ...notifySettings };
+      return { ...state.notifySettings };
     },
     async setNotifySettings(settings) {
-      notifySettings = { ...settings };
+      state.notifySettings = { ...settings };
     },
     async getEntryFirst(keys) {
       const found: Record<string, EntryFirstRecord> = {};
       for (const key of keys) {
-        const record = entryFirst.get(key);
+        const record = state.entryFirst.get(key);
         if (record) found[key] = record;
       }
       return found;
     },
     async markEntryFirst(records) {
       for (const record of records) {
-        if (!entryFirst.has(record.key)) {
-          entryFirst.set(record.key, { at: record.at, atMs: record.atMs });
+        if (!state.entryFirst.has(record.key)) {
+          state.entryFirst.set(record.key, { at: record.at, atMs: record.atMs });
         }
       }
     },
@@ -378,32 +408,260 @@ export function createMemoryStore(): TickStore {
 let singleton: TickStore | null = null;
 
 /**
+ * SQLite-less local persistence: a JSON snapshot written after every mutation.
+ * This is what makes `npm run dev` on a machine that never reboots behave like
+ * the hosted build — the signal dedupe keys survive a restart, a `next build`,
+ * or an edit that triggers a hot reload.
+ *
+ * Reads are served from the in-memory state (so they stay synchronous-fast) and
+ * every write updates that same object before the debounced snapshot is taken.
+ * Writes go through a temp file + rename so a crash mid-write never leaves a
+ * truncated snapshot behind. Locks are intentionally NOT restored: a stale
+ * in-process lock after a restart would block the next tick.
+ */
+export function createFileStore(file: string): TickStore {
+  const state = loadState(file);
+  state.locks.clear();
+
+  let timer: NodeJS.Timeout | null = null;
+  let writing: Promise<void> = Promise.resolve();
+  let dirty = false;
+
+  function snapshot(): string {
+    return JSON.stringify({
+      version: 1,
+      savedAt: Date.now(),
+      watchlist: state.watchlist,
+      board: state.board,
+      tick: state.tick,
+      pages: [...state.pages],
+      signals: [...state.signals],
+      mail: [...state.mail],
+      journal: [...state.journal],
+      archive: [...state.archive],
+      notifySettings: state.notifySettings,
+      entryFirst: [...state.entryFirst],
+    });
+  }
+
+  async function flush(): Promise<void> {
+    if (!dirty) return writing;
+    dirty = false;
+    const payload = snapshot();
+    writing = writing.then(async () => {
+      const tmp = `${file}.tmp`;
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(tmp, payload, "utf8");
+      await fs.promises.rename(tmp, file);
+    });
+    return writing;
+  }
+
+  function touch(): void {
+    dirty = true;
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      void flush().catch((error) => {
+        console.warn(`[keyshot] 本地存储写盘失败：${error instanceof Error ? error.message : error}`);
+      });
+    }, 250);
+    timer.unref?.();
+  }
+
+  function write(func: (state: StoreState) => void): void {
+    func(state);
+    touch();
+  }
+
+  return {
+    kind: "file",
+    async getWatchlist() {
+      return state.watchlist;
+    },
+    async setWatchlist(patch) {
+      write((st) => {
+        st.watchlist = patch;
+      });
+    },
+    async getBoard() {
+      return state.board;
+    },
+    async setBoard(next) {
+      write((st) => {
+        st.board = { savedAt: Date.now(), board: next };
+      });
+    },
+    async getPage(id) {
+      return state.pages.get(id) ?? null;
+    },
+    async putPages(next) {
+      write((st) => {
+        const savedAt = Date.now();
+        for (const [id, page] of next) st.pages.set(id, { savedAt, page });
+      });
+    },
+    async getSignalKeys(keys) {
+      return new Set(keys.filter((key) => state.signals.has(key)));
+    },
+    async markSignals(keys, at) {
+      write((st) => {
+        for (const key of keys) st.signals.set(key, at);
+      });
+    },
+    async getTick() {
+      return state.tick;
+    },
+    async setTick(record) {
+      write((st) => {
+        st.tick = record;
+      });
+    },
+    async incrMailCount(day) {
+      let count = 0;
+      write((st) => {
+        count = (st.mail.get(day) ?? 0) + 1;
+        st.mail.set(day, count);
+      });
+      return count;
+    },
+    async acquireLock(name, ttlSec) {
+      const now = Date.now();
+      const until = state.locks.get(name) ?? 0;
+      if (until > now) return false;
+      write((st) => {
+        st.locks.set(name, now + ttlSec * 1000);
+      });
+      return true;
+    },
+    async releaseLock(name) {
+      write((st) => {
+        st.locks.delete(name);
+      });
+    },
+    async getJournal() {
+      return [...state.journal.values()].sort((a, b) => b.openedAtMs - a.openedAtMs);
+    },
+    async upsertJournal(record) {
+      write((st) => {
+        st.journal.set(record.key, record);
+      });
+    },
+    async getArchive() {
+      return [...state.archive.values()].sort((a, b) => b.closedAtMs - a.closedAtMs);
+    },
+    async addArchive(record) {
+      write((st) => {
+        if (!st.archive.has(record.key)) st.archive.set(record.key, record);
+      });
+    },
+    async getNotifySettings() {
+      return { ...DEFAULT_NOTIFICATION_SETTINGS, ...state.notifySettings };
+    },
+    async setNotifySettings(settings) {
+      write((st) => {
+        st.notifySettings = { ...settings };
+      });
+    },
+    async getEntryFirst(keys) {
+      const found: Record<string, EntryFirstRecord> = {};
+      if (keys.length === 0) return found;
+      for (const key of keys) {
+        const record = state.entryFirst.get(key);
+        if (record) found[key] = record;
+      }
+      return found;
+    },
+    async markEntryFirst(records) {
+      write((st) => {
+        for (const record of records) {
+          if (!st.entryFirst.has(record.key)) {
+            st.entryFirst.set(record.key, { at: record.at, atMs: record.atMs });
+          }
+        }
+      });
+    },
+  };
+
+  // A killed process still wants the last few hundred milliseconds of state.
+  const flushNow = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    dirty = true;
+    void flush();
+  };
+  process.once("SIGINT", flushNow);
+  process.once("SIGTERM", flushNow);
+  process.once("beforeExit", flushNow);
+}
+
+function loadState(file: string): StoreState {
+  const base = emptyState();
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch {
+    return base;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<Record<keyof StoreState, unknown>> & { version?: number };
+    const map = <T>(value: unknown): Map<string, T> => new Map(Array.isArray(value) ? (value as [string, T][]) : []);
+    return {
+      watchlist: (parsed.watchlist as StoredWatchlist | null) ?? null,
+      board: (parsed.board as StoredBoard | null) ?? null,
+      tick: (parsed.tick as TickRecord | null) ?? null,
+      pages: map<StoredPage>(parsed.pages),
+      signals: map<string>(parsed.signals),
+      mail: map<number>(parsed.mail),
+      locks: new Map(),
+      journal: map<SignalRecord>(parsed.journal),
+      archive: map<ArchiveRecord>(parsed.archive),
+      notifySettings: {
+        ...DEFAULT_NOTIFICATION_SETTINGS,
+        ...((parsed.notifySettings as NotificationSettings | undefined) ?? {}),
+      },
+      entryFirst: map<EntryFirstRecord>(parsed.entryFirst),
+    };
+  } catch {
+    // A corrupt snapshot must not stop the scanner; start clean and say so.
+    console.warn(`[keyshot] ${file} 不是合法 JSON，按空状态启动`);
+    return base;
+  }
+}
+
+/**
  * Dev has one Node process but Next bundles each route separately, so a plain
  * module singleton is not shared between /api/cron/tick and the pages. Hanging
- * the memory store off globalThis makes `npm run dev` behave like one server.
+ * the store off globalThis makes `npm run dev` behave like one server.
  * In production each serverless instance still has its own copy, which is why
  * Upstash (or another shared store) is required there.
  */
-function memoryStore(): TickStore {
+function sharedStore(factory: () => TickStore): TickStore {
   const box = globalThis as typeof globalThis & { __keyshotMemoryStore?: TickStore };
-  box.__keyshotMemoryStore ??= createMemoryStore();
+  box.__keyshotMemoryStore ??= factory();
   return box.__keyshotMemoryStore;
 }
 
 /**
- * Redis when the Marketplace integration is configured, otherwise an in-memory
- * store so `npm run dev` and tests still work. The tick endpoint reports which
- * one is active; memory means no cache and no cross-instance dedupe.
+ * Priority: Upstash (shared, survives everything) → local JSON snapshot
+ * (KS_STORE_FILE, so a dev machine keeps its dedupe keys across restarts) →
+ * plain memory (tests). The tick endpoint reports which one is active.
  */
 export function createStore(): TickStore {
   if (singleton) return singleton;
   const url = process.env.UPSTASH_REDIS_REST_URL ?? process.env.KV_REST_API_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN ?? process.env.KV_REST_API_TOKEN;
+  const file = process.env.KS_STORE_FILE?.trim();
   if (url && token) {
     singleton = createUpstashStore(new Redis({ url, token }));
+  } else if (file) {
+    singleton = sharedStore(() => createFileStore(file));
+    console.info(`[keyshot] 本地文件存储：${file}`);
   } else {
     console.warn("[keyshot] 没有配置 Upstash Redis，后台缓存和邮件去重退化为进程内存储");
-    singleton = memoryStore();
+    singleton = sharedStore(() => createMemoryStore());
   }
   return singleton;
 }

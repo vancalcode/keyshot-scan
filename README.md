@@ -78,6 +78,35 @@ Cloudflare Worker cron（*/5 * * * *）
 - **失败处理**：任一通道成功就算通知完成并记去重键；全部失败则不记，下一个 5 分钟重试。Redis 挂了会退回现场拉取，通知仍发但去重变弱；同一时刻只允许一个 tick（Redis 锁）。
 - 看板头部超过 15 分钟没新扫描、且现在有市场在盘中，会显示「后台扫描已停 X 分钟」。
 
+### 本机常驻运行
+
+不想依赖云主机时，整台机器就是扫描台：`npm run dev` 提供页面，`npm run tick:local`
+每 5 分钟敲一次后台扫描。电脑不关机就一直跑。
+
+```bash
+npm run setup:local      # 写 .env.local：生成 CRON_SECRET、指向本地存储
+npm run dev              # 终端 1：页面 + 接口，http://localhost:3000
+npm run tick:local       # 终端 2：定时扫描，日志在 .data/tick.log
+npm run tick:once        # 只想立刻扫一轮
+```
+
+和线上部署的区别只有三处：
+
+| | 线上（Vercel + Upstash） | 本机 |
+| --- | --- | --- |
+| 数据落点 | Upstash Redis | `.data/store.json` |
+| 定时器 | Cloudflare Worker `*/5` | `scripts/local-tick.mjs` |
+| 信号去重 | Redis key | 同一个 JSON 里，重启不丢 |
+
+`.data/store.json` 保存看板、页面缓存、信号去重键、信号日志、首次入场时钟和通知开关。
+进程重启、`next build`、改代码触发热重载都不会重复推送同一根信号 K。写入走临时文件 +
+rename，中途崩掉不会留下半个文件。锁（`acquireLock`）刻意不落盘，否则重启后残留的锁会把
+下一次 tick 挡死。
+
+`npm run tick:local` 的细节：失败按 1×/2×/3×… 退避，封顶 15 分钟；日志超过 2 MB 轮转成
+`tick.log.1`；Ctrl-C 打一行退出日志再走。`--every 60` 可以改节奏，`--at <ISO>` 可以回放
+某根 K（需要 `CRON_DEBUG=1`，`setup:local` 已带上）。
+
 ### 部署后台扫描
 
 1. Vercel Marketplace 装 Upstash Redis（免费档即可），`UPSTASH_REDIS_REST_URL/TOKEN` 自动进项目。

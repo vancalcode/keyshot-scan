@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "setup:local": "node scripts/setup-local.mjs",
+    "tick:local": "node scripts/local-tick.mjs",
+    "tick:once": "node scripts/local-tick.mjs --once"
   },
   "dependencies": {
     "@upstash/redis": "^1.41.1",
