@@ -17,6 +17,7 @@ import type {
   Timeframe,
 } from "../types";
 import { applyBias, computeBias, referenceBias } from "./bias";
+import { findEntry, smallerTimeframe } from "./entry";
 import { emptyScoreParts, scoreParts as scorePartsOf, scoreSetup } from "./score";
 import { freshestBar, labelFromBar } from "../quote";
 import { tfLabel, trimPrice } from "../format";
@@ -220,7 +221,8 @@ function summaryFor(
   ) {
     const confirmed = setup.xtfConfirmed ? "，更大周期对照也对得上" : "";
     const follow = setup.follow ? `。${setup.follow.note}` : "";
-    return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}${follow}`;
+    const entry = column === "ENTRY" && setup.entryKind ? `，小周期 ${setup.entryTf} 入场 ${trimPrice(setup.entry ?? 0)}` : "";
+    return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}${follow}${entry}`;
   }
   if (setup.trueBreak && setup.sweepExtreme != null) {
     const base = `${eqName} ${trimPrice(setup.eqPrice)} 被刺到 ${trimPrice(setup.sweepExtreme)}，深度更像真破位`;
@@ -501,6 +503,31 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
     }
   }
 
+  // 顺大趋势，逆小趋势: direction comes from the big timeframe's follow-through;
+  // the actual entry is located on the next smaller timeframe (C > B > A).
+  // A signal with strong follow but no small-timeframe entry stays HARD_SIGNAL.
+  let entryPoint: ReturnType<typeof findEntry> = null;
+  let entryPending = false;
+  if (column === "ENTRY" && primary?.signalOhlc && primary.signalTime) {
+    const smaller = smallerTimeframe(primary.eqTf);
+    const smallBars = smaller ? prepared[smaller] : undefined;
+    if (smaller && smallBars) {
+      entryPoint = findEntry(smallBars, smaller, primary.side, primary.signalOhlc, primary.signalTime);
+    }
+    if (entryPoint) {
+      primary = {
+        ...primary,
+        entry: entryPoint.price,
+        entryKind: entryPoint.kind,
+        entryTf: entryPoint.tf,
+      };
+    } else {
+      // Follow confirmed but no pullback/washout on the smaller frame yet.
+      column = "HARD_SIGNAL";
+      entryPending = true;
+    }
+  }
+
   const singleSwing = column === "WATCH" && !primary;
   const lastBar = freshestBar(prepared);
   const lastLabel = lastBar ? labelFromBar(lastBar, new Date(input.nowMs)) : "—";
@@ -522,7 +549,12 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   }
 
   const tags: string[] = [];
-  if (column === "ENTRY" && primary?.follow) tags.push(primary.follow.note);
+  if (entryPending) tags.push("跟随确认 · 等小周期入场");
+  if (column === "ENTRY") {
+    if (entryPoint) tags.push(`${entryPoint.kind} · ${entryPoint.note}`);
+    else tags.push("小周期暂无入场点");
+    if (primary?.follow) tags.push(primary.follow.note);
+  }
   if (column === "HARD_SIGNAL" && primary?.follow) {
     tags.push(primary.follow.kind === "none" ? "等跟随·暂无入场" : primary.follow.note);
   }

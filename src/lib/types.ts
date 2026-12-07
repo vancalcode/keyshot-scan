@@ -147,6 +147,9 @@ export interface Setup {
   ageBars?: number;
   /** Follow-through state: A promotes to the entry board, others stay hard. */
   follow?: import("./engine/follow").FollowState;
+  /** Small-timeframe entry grade C > B > A (顺大趋势逆小趋势). */
+  entryKind?: import("./engine/entry").EntryKind;
+  entryTf?: Timeframe;
 }
 
 /**
@@ -171,6 +174,8 @@ export interface SignalSnapshot {
   invalidate?: string;
   atr: number;
   follow?: import("./engine/follow").FollowState;
+  entryKind?: import("./engine/entry").EntryKind;
+  entryTf?: Timeframe;
 }
 
 export interface DirectionBias {

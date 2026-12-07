@@ -50,7 +50,8 @@ export function scoreParts(setup: Setup, cfg: ScanConfig): ScoreParts {
     if (risk > 0) rr = clamp01(reward / risk / 3) * 5 * LEGACY_WEIGHT;
   }
 
-  const follow = setup.follow?.score ?? 0;
+  // follow + small-timeframe entry grade, capped so the total stays 0-100.
+  const follow = Math.min(12, (setup.follow?.score ?? 0) + (setup.entryKind ? { A: 4, B: 8, C: 12 }[setup.entryKind] : 0));
   return { layer, eq, sweep, signal, xtf, freshness, rr, follow };
 }
 

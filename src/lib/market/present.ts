@@ -78,6 +78,8 @@ export function signalSnapshotOf(
     invalidate: primary.invalidateText,
     atr: primary.atr,
     follow: primary.follow,
+    entryKind: primary.entryKind,
+    entryTf: primary.entryTf,
   };
 }
 

@@ -77,21 +77,18 @@ export function clusterEquals(
 }
 
 /**
- * ICT: a liquidity pool is gone once price trades through it by more than the
- * sweep-depth limit. Two touches on either side of such a break are not the
- * same equal level (e.g. LH: 10-27/11-11 lows 9285/9280 with a 9000 break in
- * between), so split each cluster into eras. Only the newest era is alive; the
+ * ICT: a liquidity pool is gone once price CLOSES through it. A wick that dips
+ * below and closes back inside is a sweep (still a live setup), not a broken
+ * pool. Two touches on either side of a real break are not the same equal
+ * level, so split each cluster into eras. Only the newest era is alive; the
  * caller still evaluates a single-touch era so a freshly taken pool can be
  * reported as a true break.
+ *
+ * Uses a close, not an ATR-scaled depth: on daily bars the 1.3*ATR threshold
+ * was wide enough that a 220-point close through SS2701's 13340 equal low did
+ * not count, and a dead level stayed on the chart.
  */
-export function splitEqualsAtBreaks(
-  eqs: EqualLevel[],
-  bars: Bar[],
-  atrValue: number,
-  cfg: ScanConfig,
-): EqualLevel[][] {
-  const maxDepth = cfg.maxSweepDepthAtrK * atrValue;
-  if (!(maxDepth > 0)) return eqs.map((eq) => [eq]);
+export function splitEqualsAtBreaks(eqs: EqualLevel[], bars: Bar[]): EqualLevel[][] {
   const out: EqualLevel[][] = [];
   for (const eq of eqs) {
     const members = eq.members.slice().sort((a, b) => a.index - b.index);
@@ -100,14 +97,16 @@ export function splitEqualsAtBreaks(
     for (let i = 1; i < members.length; i++) {
       const prev = members[i - 1];
       const curr = members[i];
-      let breach = 0;
+      let broken = false;
       for (let k = prev.index + 1; k < curr.index; k++) {
         const bar = bars[k];
-        if (!bar) continue;
-        breach = Math.max(breach, eq.side === "low" ? eq.price - bar.low : bar.high - eq.price);
-        if (breach > maxDepth) break;
+        if (!bar || !bar.confirm || bar.anomaly) continue;
+        if (eq.side === "low" ? bar.close < eq.price : bar.close > eq.price) {
+          broken = true;
+          break;
+        }
       }
-      if (breach > maxDepth) {
+      if (broken) {
         raw.push(members.slice(start, i));
         start = i;
       }
@@ -423,7 +422,7 @@ export function scanTimeframe(
     ...clusterEquals(swings, "low", tol, cfg, tf, sep, span),
   ];
   const eqs: EqualLevel[] = [];
-  for (const segments of splitEqualsAtBreaks(clustered, closed, atrValue, cfg)) {
+  for (const segments of splitEqualsAtBreaks(clustered, closed)) {
     const active = segments[segments.length - 1];
     if (!active) continue;
     // Daily only keeps real equal levels (2+ touches); a split-era singleton is
@@ -436,16 +435,12 @@ export function scanTimeframe(
     }
     eqs.push(active);
   }
-  // ICT: a single swing extreme is a liquidity pool on its own. Equal levels
-  // still rank higher; a swept single pool needs a wick to become hard.
-  // Daily keeps equal levels only: its layer weight is highest, so a single
-  // daily swing would always dominate the board over the intraday pool being
-  // watched.
+  // The signal is a SINGLE swing extreme (前低/前高) taken and reclaimed, on
+  // any timeframe including daily. Equal levels are just extra members, not a
+  // requirement. The daily gate that used to drop single pools is removed:
+  // a broken 前低 must be able to re-form as a new single pool and be watched.
   const covered = new Set(eqs.flatMap((eq) => eq.members.map((member) => member.time)));
-  const singles: EqualLevel[] =
-    tf === "1d"
-      ? []
-      : swings
+  const singles: EqualLevel[] = swings
           .filter((swing) => !covered.has(swing.time))
           .map((swing) => ({
             side: swing.side,

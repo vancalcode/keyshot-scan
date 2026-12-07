@@ -43,19 +43,19 @@ function flat(count: number, low: number): Bar[] {
 }
 
 describe("equal levels split at taken liquidity", () => {
-  it("splits two touches separated by a deep break", () => {
+  it("splits two touches separated by a close through the level", () => {
     const bars = flat(20, 100);
-    bars[5].low = 90;
-    const segments = splitEqualsAtBreaks([level(2, 10)], bars, 2, DEFAULT_CONFIG)[0];
+    bars[5] = barAt(5, 90, 92, 91, 91); // close 91 < equal low 100
+    const segments = splitEqualsAtBreaks([level(2, 10)], bars)[0];
     expect(segments).toHaveLength(2);
     expect(segments[0].members).toHaveLength(1);
     expect(segments[1].members).toHaveLength(1);
   });
 
-  it("keeps a level when the dip between touches stays inside the depth limit", () => {
+  it("keeps a level when a wick dips below but the close stays inside", () => {
     const bars = flat(20, 100);
-    bars[5].low = 99.2;
-    const segments = splitEqualsAtBreaks([level(2, 10)], bars, 2, DEFAULT_CONFIG)[0];
+    bars[5].low = 90; // close stays 101: a sweep, not a broken pool
+    const segments = splitEqualsAtBreaks([level(2, 10)], bars)[0];
     expect(segments).toHaveLength(1);
     expect(segments[0].members).toHaveLength(2);
   });
@@ -171,9 +171,11 @@ describe("single-extreme liquidity pools", () => {
     expect(setup?.capColumn).toBe("CANDIDATE");
   });
 
-  it("does not invent single pools on the daily frame", () => {
+  it("allows a single前低 pool on the daily frame too", () => {
     const frame = scanTimeframe(poolBars("strong"), DEFAULT_CONFIG, "1d", "futures_daily");
-    expect(frame.setups.some((item) => item.eqPrice === 100)).toBe(false);
+    const setup = frame.setups.find((item) => item.eqPrice === 100);
+    expect(setup).toBeTruthy();
+    expect(setup?.wickOk).toBe(true);
   });
 });
 
