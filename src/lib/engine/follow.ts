@@ -1,102 +1,61 @@
 import type { Bar, Side } from "../types";
 
 /**
- * Follow-through after a signal candle. Doc 8.8 forbids using an unfinished
- * bar to promote a signal, so every judgement here uses closed bars only.
+ * Confirmation is one bar, not four grades (黄总 2026-12-07):
+ * take the closed bar right after the signal candle. If its close has not
+ * broken the signal candle's CLOSE, the setup is live and that close is the
+ * entry. No A/C/flat grading, no waiting for a breakout, no small-timeframe
+ * gate — the smaller timeframe is only used later to refine the fill.
  *
- * A: a later closed bar breaks the signal candle's high (long) / low (short).
- *    Strong follow -> the setup graduates from HARD_SIGNAL to the entry board.
- * C: the next closed bar retests the signal candle's range but holds above the
- *    sweep extreme (long) / below it (short). Weak follow, low score.
- * flat: several closed bars later, none broke the signal high/low and every
- *    bar held the sweep extreme. "Too slow", lowest score.
- * none: no closed bar after the signal yet.
+ * `failed` means the next close broke the signal close: the setup is then
+ * neither a hard signal nor an entry and drops to the watch column. The stop
+ * (the signal candle's wick extreme) is a separate, wider line.
  */
-export type FollowKind = "A" | "C" | "flat" | "none";
+export type FollowKind = "confirmed" | "pending" | "failed";
 
 export interface FollowState {
   kind: FollowKind;
-  /** 0-12, A > C > flat > none. */
+  /** 0-8 for a confirmed bar. The small-timeframe precision adds the rest of 0-12. */
   score: number;
   note: string;
-  breakTime?: string;
-  breakPrice?: number;
+  /** Close of the confirming bar: the default entry price. */
+  confirmTime?: string;
+  confirmPrice?: number;
 }
 
-export const FOLLOW_NOTE_A = "跟随确认";
-export const FOLLOW_NOTE_C = "弱跟随 · 等继续";
-export const FOLLOW_NOTE_FLAT = "震荡不破 · 太墨迹";
-export const FOLLOW_NOTE_NONE = "等跟随 · 暂无入场";
+export const FOLLOW_NOTE_CONFIRMED = "下一根收盘没破信号K收盘 · 可入场";
+export const FOLLOW_NOTE_PENDING = "等下一根收盘确认";
+export const FOLLOW_NOTE_FAILED = "下一根收盘破了信号K收盘 · 不算确认";
 
-const FOLLOW_SCORE: Record<FollowKind, number> = { A: 12, C: 5, flat: 2, none: 0 };
+const FOLLOW_SCORE: Record<FollowKind, number> = { confirmed: 8, pending: 0, failed: 0 };
 const FOLLOW_NOTE: Record<FollowKind, string> = {
-  A: FOLLOW_NOTE_A,
-  C: FOLLOW_NOTE_C,
-  flat: FOLLOW_NOTE_FLAT,
-  none: FOLLOW_NOTE_NONE,
+  confirmed: FOLLOW_NOTE_CONFIRMED,
+  pending: FOLLOW_NOTE_PENDING,
+  failed: FOLLOW_NOTE_FAILED,
 };
 
 function state(
   kind: FollowKind,
-  extra: Pick<FollowState, "breakTime" | "breakPrice"> = {},
+  extra: Pick<FollowState, "confirmTime" | "confirmPrice"> = {},
 ): FollowState {
   return { kind, score: FOLLOW_SCORE[kind], note: FOLLOW_NOTE[kind], ...extra };
 }
 
-function closedAfter(bars: Bar[], signalIndex: number): Bar[] {
-  return bars.slice(signalIndex + 1).filter((bar) => bar.confirm && !bar.anomaly);
-}
-
-function brokeOut(bar: Bar, side: Side, signalHigh: number, signalLow: number): boolean {
-  return side === "long" ? bar.close > signalHigh : bar.close < signalLow;
-}
-
-function heldSweep(bar: Bar, side: Side, sweepExtreme: number): boolean {
-  return side === "long" ? bar.close > sweepExtreme : bar.close < sweepExtreme;
-}
-
-function retested(bar: Bar, side: Side, signalHigh: number, signalLow: number): boolean {
-  return side === "long" ? bar.low <= signalHigh : bar.high >= signalLow;
-}
-
 /**
- * `bars` must be the prepared bars of the signal's own timeframe (signal bar
- * included), ordered by time. `signalIndex` is the index of the signal bar.
+ * `bars` must be the CLOSED bars of the signal's own timeframe (signal bar
+ * included), ordered by time, so `signalIndex` is an index in the same array.
+ * `signalClose` is the signal candle's close: the confirmation line.
  */
 export function judgeFollow(
   bars: Bar[],
   signalIndex: number,
   side: Side,
-  signalOhlc: [number, number, number, number],
-  sweepExtreme: number | undefined,
+  signalClose: number,
 ): FollowState {
-  const signalHigh = signalOhlc[1];
-  const signalLow = signalOhlc[2];
-  if (signalIndex < 0 || signalIndex >= bars.length) return state("none");
-  const after = closedAfter(bars, signalIndex);
-  if (after.length === 0) return state("none");
-
-  // A: any closed bar breaks the signal candle's high/low. Any later bar
-  // counts, not just the immediate next one ("后面只要有K线破信号K高点").
-  const breakBar = after.find((bar) => brokeOut(bar, side, signalHigh, signalLow));
-  if (breakBar) {
-    return state("A", { breakTime: breakBar.time, breakPrice: breakBar.close });
-  }
-
-  const next = after[0];
-  const guard = sweepExtreme ?? (side === "long" ? signalLow : signalHigh);
-  // C: the immediate next closed bar comes back into the signal range but
-  // keeps its close on the safe side of the sweep extreme.
-  if (heldSweep(next, side, guard) && retested(next, side, signalHigh, signalLow)) {
-    // Same retest, but it dragged on for several bars without breaking out:
-    // "太墨迹", the lowest non-empty score.
-    if (after.length >= 2) return state("flat");
-    return state("C");
-  }
-
-  // flat: several closed bars later, nothing broke out and everything held.
-  if (after.length >= 2 && after.every((bar) => heldSweep(bar, side, guard))) {
-    return state("flat");
-  }
-  return state("none");
+  if (signalIndex < 0 || signalIndex >= bars.length) return state("pending");
+  const next = bars[signalIndex + 1];
+  if (!next || !next.confirm || next.anomaly) return state("pending");
+  const broke = side === "long" ? next.close < signalClose : next.close > signalClose;
+  if (broke) return state("failed");
+  return state("confirmed", { confirmTime: next.time, confirmPrice: next.close });
 }

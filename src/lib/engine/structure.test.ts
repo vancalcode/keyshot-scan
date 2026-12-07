@@ -187,15 +187,39 @@ describe("stop-touch invalidation", () => {
       if (i === 10) b = barAt(i, 100, 100.4, 100.2, 100.1);
       else if (i >= 11 && i <= 20) b = barAt(i, 104, 104.4, 104.2, 104.1);
       else if (i === 21) b = barAt(i, 99.5, 101.5, 101.2, 101);
-      else if (i === 22) b = barAt(i, 99.2, 101.8, 100.5, 100.4); // stop ~99.4 hit, close inside
+      // Dips under the 99.5 signal low (stop 99.46) and closes 99.8, still
+      // below the 100 level: no fresh reclaim, so the setup is dead.
+      else if (i === 22) b = barAt(i, 99.2, 101.8, 99.8, 100.4);
       else if (i >= 23) b = barAt(i, 103, 103.4, 103.2, 103.1);
       bars.push(b);
     }
     const frame = scanTimeframe(bars, DEFAULT_CONFIG, "60m", "futures_60m");
-    const setup = frame.setups.find((item) => item.eqPrice === 100);
+    const setup = frame.setups.find((item) => item.eqPrice === 100 && item.members.length === 1);
     expect(setup?.invalidated).toBe(true);
     expect(setup?.stopHit).toBe(true);
     expect(setup?.complete).toBe(false);
+  });
+
+  it("re-arms the same level when a later bar sweeps deeper and reclaims", () => {
+    const bars: Bar[] = [];
+    for (let i = 0; i < 32; i += 1) {
+      let b = barAt(i, 105, 105.4, 105.2, 105.1);
+      if (i === 10) b = barAt(i, 100, 100.4, 100.2, 100.1);
+      else if (i >= 11 && i <= 20) b = barAt(i, 104, 104.4, 104.2, 104.1);
+      else if (i === 21) b = barAt(i, 99.5, 101.5, 101.2, 101);
+      // Deeper sweep at 99.2 that closes 100.5 back above the level: a second
+      // signal, not the same dead one. The old code returned the 21:00 signal
+      // forever and never saw this.
+      else if (i === 22) b = barAt(i, 99.2, 101.8, 100.5, 100.4);
+      else if (i >= 23) b = barAt(i, 103, 103.4, 103.2, 103.1);
+      bars.push(b);
+    }
+    const frame = scanTimeframe(bars, DEFAULT_CONFIG, "60m", "futures_60m");
+    const setup = frame.setups.find((item) => item.eqPrice === 100 && item.members.length === 1);
+    expect(setup?.complete).toBe(true);
+    expect(setup?.signalTime).toBe("2026-11-03 16:00:00");
+    expect(setup?.sweepExtreme).toBe(99.2);
+    expect(setup?.stop).toBeLessThan(99.2);
   });
 
   it("invalidates when an unclosed bar trades through the stop", () => {

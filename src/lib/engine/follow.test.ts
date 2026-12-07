@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Bar, Side } from "../types";
-import { FOLLOW_NOTE_NONE, judgeFollow } from "./follow";
+import {
+  FOLLOW_NOTE_CONFIRMED,
+  FOLLOW_NOTE_FAILED,
+  FOLLOW_NOTE_PENDING,
+  judgeFollow,
+} from "./follow";
 
 function bar(index: number, high: number, low: number, close: number, confirm = true): Bar {
   return {
@@ -17,67 +22,70 @@ function bar(index: number, high: number, low: number, close: number, confirm = 
   };
 }
 
-const signal: [number, number, number, number] = [100, 102, 99.5, 101];
+/** Signal candle: O100 H102 L99.5 C101 — the confirmation line is 101. */
+const signalClose = 101;
 
-function run(side: Side, bars: Bar[], sweep = 99.2) {
-  return judgeFollow(bars, 0, side, signal, sweep);
+function run(side: Side, bars: Bar[], level = signalClose) {
+  return judgeFollow(bars, 0, side, level);
 }
 
-describe("follow-through", () => {
-  it("gives A when a later closed bar breaks the signal high", () => {
-    const bars = [
+describe("one-bar confirmation against the signal close", () => {
+  it("confirms on the next close that holds the signal close", () => {
+    const follow = run("long", [bar(0, 102, 99.5, 101), bar(1, 101.8, 100.4, 101.2)]);
+    expect(follow.kind).toBe("confirmed");
+    expect(follow.note).toBe(FOLLOW_NOTE_CONFIRMED);
+    expect(follow.confirmPrice).toBe(101.2);
+    expect(follow.confirmTime).toBe("2026-12-07 01:00:00");
+    expect(follow.score).toBe(8);
+  });
+
+  it("accepts an equal close as holding the line", () => {
+    expect(run("long", [bar(0, 102, 99.5, 101), bar(1, 101.5, 100.6, 101)]).kind).toBe("confirmed");
+  });
+
+  it("confirms even when the next bar closes through the signal high", () => {
+    const follow = run("long", [bar(0, 102, 99.5, 101), bar(1, 103, 100.8, 102.8)]);
+    expect(follow.kind).toBe("confirmed");
+    expect(follow.confirmPrice).toBe(102.8);
+  });
+
+  it("stays pending until a closed bar exists", () => {
+    expect(run("long", [bar(0, 102, 99.5, 101)]).kind).toBe("pending");
+    const unclosed = run("long", [bar(0, 102, 99.5, 101), bar(1, 101.5, 100, 100.8, false)]);
+    expect(unclosed.kind).toBe("pending");
+    expect(unclosed.note).toBe(FOLLOW_NOTE_PENDING);
+  });
+
+  it("fails when the next close breaks the signal close", () => {
+    const follow = run("long", [bar(0, 102, 99.5, 101), bar(1, 101.2, 99.9, 100.8)]);
+    expect(follow.kind).toBe("failed");
+    expect(follow.note).toBe(FOLLOW_NOTE_FAILED);
+    expect(follow.score).toBe(0);
+  });
+
+  it("only looks at the next bar: a later recovery does not undo the break", () => {
+    const follow = run("long", [
       bar(0, 102, 99.5, 101),
-      bar(1, 102.5, 100.5, 102.2),
-      bar(2, 103, 101, 102.8),
-    ];
-    const follow = run("long", bars);
-    expect(follow.kind).toBe("A");
-    expect(follow.breakPrice).toBe(102.2);
-    expect(follow.score).toBeGreaterThan(run("long", [bar(0, 102, 99.5, 101), bar(1, 102, 100, 100.5)]).score);
-  });
-
-  it("gives C for a weak retest that holds the sweep extreme", () => {
-    const bars = [bar(0, 102, 99.5, 101), bar(1, 101.8, 99.8, 100.4)];
-    const follow = run("long", bars);
-    expect(follow.kind).toBe("C");
-    expect(follow.score).toBeGreaterThan(0);
-  });
-
-  it("gives flat for several bars that never break out", () => {
-    const bars = [
-      bar(0, 102, 99.5, 101),
-      bar(1, 101.6, 100, 100.8),
-      bar(2, 101.7, 100.2, 100.9),
-      bar(3, 101.5, 100.4, 100.7),
-    ];
-    expect(run("long", bars).kind).toBe("flat");
-  });
-
-  it("gives none with no closed bar after the signal", () => {
-    const bars = [bar(0, 102, 99.5, 101), bar(1, 103, 99, 102.5, false)];
-    const follow = run("long", bars);
-    expect(follow.kind).toBe("none");
-    expect(follow.note).toBe(FOLLOW_NOTE_NONE);
-  });
-
-  it("mirrors the rules for short setups", () => {
-    const shortSignal: [number, number, number, number] = [100, 100.5, 98, 99];
-    const bars = [bar(0, 100.5, 98, 99), bar(1, 99.8, 97.5, 97.8)];
-    expect(judgeFollow(bars, 0, "short", shortSignal, 100.8).kind).toBe("A");
-  });
-
-  it("ranks A above C above flat above none", () => {
-    const a = run("long", [bar(0, 102, 99.5, 101), bar(1, 103, 100, 102.5)]);
-    const c = run("long", [bar(0, 102, 99.5, 101), bar(1, 101.8, 99.8, 100.4)]);
-    const flat = run("long", [
-      bar(0, 102, 99.5, 101),
-      bar(1, 101.6, 100, 100.8),
-      bar(2, 101.7, 100.2, 100.9),
-      bar(3, 101.5, 100.4, 100.7),
+      bar(1, 101.2, 99.9, 100.8),
+      bar(2, 103, 100, 102.5),
     ]);
-    const none = run("long", [bar(0, 102, 99.5, 101)]);
-    expect(a.score).toBeGreaterThan(c.score);
-    expect(c.score).toBeGreaterThan(flat.score);
-    expect(flat.score).toBeGreaterThan(none.score);
+    expect(follow.kind).toBe("failed");
+  });
+
+  it("mirrors the rule for short setups", () => {
+    const confirmed = judgeFollow(
+      [bar(0, 100.5, 98, 99), bar(1, 99.4, 97.8, 98.6)],
+      0,
+      "short",
+      99,
+    );
+    expect(confirmed.kind).toBe("confirmed");
+    const failed = judgeFollow(
+      [bar(0, 100.5, 98, 99), bar(1, 100.2, 98.4, 99.6)],
+      0,
+      "short",
+      99,
+    );
+    expect(failed.kind).toBe("failed");
   });
 });

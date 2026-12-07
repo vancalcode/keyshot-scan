@@ -1,6 +1,7 @@
 import { Workbench } from "@/components/workbench";
 import { openGroups } from "@/lib/sessions";
 import { SNAPSHOT_BOARD } from "@/lib/snapshot";
+import { stampEntryRows } from "@/lib/server/entry-first";
 import { createStore } from "@/lib/server/store";
 import { WATCHLIST } from "@/lib/watchlist";
 
@@ -17,6 +18,7 @@ export default async function HomePage() {
   ]);
   // A board older than this is not worth showing as "live"; the client rescans.
   const bootBoard = stored && Date.now() - stored.savedAt < BACKGROUND_STALE_MS ? stored.board : undefined;
+  if (bootBoard) await stampEntryRows(bootBoard.rows, store);
 
   return (
     <Workbench

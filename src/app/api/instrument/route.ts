@@ -1,4 +1,5 @@
 import { loadInstrumentPage } from "@/lib/market/present";
+import { recordEntryPage, stampEntryPage } from "@/lib/server/entry-first";
 import { readCachedPage, writeCachedPage } from "@/lib/server/pages";
 import { createStore } from "@/lib/server/store";
 import type { Instrument } from "@/lib/types";
@@ -21,6 +22,7 @@ export async function GET(request: Request) {
   if (url.searchParams.get("refresh") !== "1") {
     const cached = await readCachedPage(id, contract, store);
     if (cached) {
+      await stampEntryPage(cached.page, store);
       return Response.json(cached.page, {
         headers: { ...CACHE_HEADERS, "X-Keyshot-Cache": cached.stale ? "stale" : "hit" },
       });
@@ -28,6 +30,7 @@ export async function GET(request: Request) {
   }
   const data = await loadInstrumentPage(id, contract);
   if (!data) return Response.json({ error: "没有这只品种" }, { status: 404 });
+  await recordEntryPage(data, store, new Date());
   await writeCachedPage(data, store);
   return Response.json(data, { headers: { ...CACHE_HEADERS, "X-Keyshot-Cache": "miss" } });
 }
@@ -45,11 +48,14 @@ export async function POST(request: Request) {
   if (body.refresh !== true) {
     const cached = await readCachedPage(instrument.id, body.contract, store);
     if (cached) {
+      await stampEntryPage(cached.page, store);
       return Response.json(cached.page, { headers: { "X-Keyshot-Cache": cached.stale ? "stale" : "hit" } });
     }
   }
-  const data = await loadInstrumentPage(instrument.id, body.contract, new Date(), instrument as Instrument);
+  const now = new Date();
+  const data = await loadInstrumentPage(instrument.id, body.contract, now, instrument as Instrument);
   if (!data) return Response.json({ error: "没有这只品种" }, { status: 404 });
+  await recordEntryPage(data, store, now);
   await writeCachedPage(data, store);
   return Response.json(data, { headers: { "X-Keyshot-Cache": "miss" } });
 }

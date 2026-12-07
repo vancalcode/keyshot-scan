@@ -27,7 +27,7 @@ export interface ScoreParts {
   freshness: number;
   /** 0-5, reward/risk to the first target. */
   rr: number;
-  /** 0-12, follow-through after the signal candle (A > C > flat > none). */
+  /** 0-12, one-bar confirmation plus the small-timeframe fill precision. */
   follow: number;
 }
 
@@ -145,9 +145,9 @@ export interface Setup {
   invalidateText?: string;
   atr: number;
   ageBars?: number;
-  /** Follow-through state: A promotes to the entry board, others stay hard. */
+  /** One-bar confirmation: `confirmed` promotes to the entry board. */
   follow?: import("./engine/follow").FollowState;
-  /** Small-timeframe entry grade C > B > A (顺大趋势逆小趋势). */
+  /** Small-timeframe fill refinement C > B > A. Display/score only. */
   entryKind?: import("./engine/entry").EntryKind;
   entryTf?: Timeframe;
 }
@@ -173,6 +173,9 @@ export interface SignalSnapshot {
   targets: TargetLevel[];
   invalidate?: string;
   atr: number;
+  /** Shanghai wall clock when this scanner first saw the signal on the entry board. */
+  entryFirstAt?: string;
+  entryFirstAtMs?: number;
   follow?: import("./engine/follow").FollowState;
   entryKind?: import("./engine/entry").EntryKind;
   entryTf?: Timeframe;
@@ -241,6 +244,9 @@ export interface WorkbenchRow {
   quoteAtMs?: number;
   /** Stable id of the hard signal on this row, when there is one. */
   signalKey?: string;
+  /** Shanghai wall clock when this scanner first saw this signal in ENTRY. */
+  entryFirstAt?: string;
+  entryFirstAtMs?: number;
   /** Engine rank of the primary setup; higher sits higher in the board. */
   score?: number;
   /** Component breakdown behind `score`. */

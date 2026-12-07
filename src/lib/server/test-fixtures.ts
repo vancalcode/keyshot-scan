@@ -67,6 +67,31 @@ export function ssAnalysis(): AnalyzeResult {
   });
 }
 
+/**
+ * The same saved bars with the 12-04 23:00 close lifted to 13795. The raw
+ * history closes 13785 against a 13790 signal close, so SS2701 FAILS the
+ * one-bar confirmation and sits in the watch column; server tests need a live
+ * signal, so they use this variant instead of touching the fixture file.
+ */
+export function ssConfirmedBars(): { "1d": Bar[]; "60m": Bar[] } {
+  const bars = ssBars();
+  const next = bars["60m"].find((bar) => bar.time.startsWith("2026-12-04 23:00"));
+  if (next) {
+    next.close = 13795;
+    next.high = Math.max(next.high, 13795);
+  }
+  return bars;
+}
+
+export function ssConfirmedAnalysis(): AnalyzeResult {
+  return analyzeInstrument({
+    instrument: SS,
+    contract: "SS2701",
+    barsByTf: ssConfirmedBars(),
+    nowMs: NOW,
+  });
+}
+
 /** One real materialized row/page, so tests exercise the same assembly the app uses. */
 export function ssMaterialized(now = new Date(NOW)): { row: WorkbenchRow; page: InstrumentPageData } {
   const analysis = ssAnalysis();
@@ -76,6 +101,22 @@ export function ssMaterialized(now = new Date(NOW)): { row: WorkbenchRow; page: 
     quality: "main",
     analysis,
     feed: { barsByTf: ssBars(), missing: [], notes: [] },
+    quotes: EMPTY_QUOTE_BUNDLE,
+    now,
+    seed: analysisToRow(SS, "SS2701", "main", analysis, ""),
+    sourceNote: "",
+  });
+}
+
+/** Confirmed variant: ENTRY column, entry 13795. */
+export function ssConfirmedMaterialized(now = new Date(NOW)): { row: WorkbenchRow; page: InstrumentPageData } {
+  const analysis = ssConfirmedAnalysis();
+  return materializeInstrument({
+    instrument: SS,
+    contract: "SS2701",
+    quality: "main",
+    analysis,
+    feed: { barsByTf: ssConfirmedBars(), missing: [], notes: [] },
     quotes: EMPTY_QUOTE_BUNDLE,
     now,
     seed: analysisToRow(SS, "SS2701", "main", analysis, ""),

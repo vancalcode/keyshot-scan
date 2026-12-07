@@ -50,8 +50,16 @@ export function scoreParts(setup: Setup, cfg: ScanConfig): ScoreParts {
     if (risk > 0) rr = clamp01(reward / risk / 3) * 5 * LEGACY_WEIGHT;
   }
 
-  // follow + small-timeframe entry grade, capped so the total stays 0-100.
-  const follow = Math.min(12, (setup.follow?.score ?? 0) + (setup.entryKind ? { A: 4, B: 8, C: 12 }[setup.entryKind] : 0));
+  // One-bar confirmation (8) plus the small-timeframe fill precision (4/3/2),
+  // capped at 12 so the total stays 0-100. The old formula capped every entry
+  // board setup at 12, which threw the C/B/A difference away.
+  const follow =
+    (setup.follow?.kind === "confirmed" ? 8 : 0) +
+    (setup.entryKind
+      ? { A: 2, B: 3, C: 4 }[setup.entryKind]
+      : setup.follow?.kind === "confirmed"
+        ? 1
+        : 0);
   return { layer, eq, sweep, signal, xtf, freshness, rr, follow };
 }
 

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { buildSignalMail, sendSignalMail } from "./mail";
-import { NOW, ssMaterialized } from "./test-fixtures";
+import { NOW, ssConfirmedMaterialized } from "./test-fixtures";
 
-const page = ssMaterialized().page;
+const page = ssConfirmedMaterialized().page;
 
 afterEach(() => {
   delete process.env.SMTP_USER;
@@ -15,7 +15,7 @@ describe("signal mail", () => {
     expect(content.subject).toContain("不锈钢");
     expect(content.subject).toContain(page.live.sideLabel);
     expect(content.text).toContain("等点");
-    expect(content.text).toContain("入场：13790");
+    expect(content.text).toContain("入场：13795");
     expect(content.text).toContain("止损");
     expect(content.text).toContain("作废");
     expect(content.text).toContain("/instruments/fut.SS?contract=SS2701");

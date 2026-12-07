@@ -26,7 +26,8 @@ import { findInstrument } from "@/lib/watchlist";
 
 /** One plain sentence that turns the column into an instruction. */
 function columnHeadline(column: ColumnStatus, sideLabel: string): string {
-  if (column === "HARD_SIGNAL") return `已触发（${sideLabel}）· 图上入场/止损已经给好，可以按这个观察`;
+  if (column === "HARD_SIGNAL") return `已触发（${sideLabel}）· 等下一根收盘守住信号 K 收盘就入场`;
+  if (column === "ENTRY") return `已入场（${sideLabel}）· 入场/止损/目标已经给好，止损不随小周期入场点移动`;
   if (column === "CANDIDATE") return "还在准备 · 等清扫和收盘信号 K，未收盘不算";
   if (column === "WATCH") return "先观望 · 结构还没坐实，或落在通道里不反做";
   if (column === "NO_STRUCTURE") return "暂无格局 · 近端没有清晰的双等点";
@@ -227,9 +228,17 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
             <div className="px-3.5 py-2.5">
               <dt className="text-[11px] text-muted">作废条件</dt>
               <dd className="mt-0.5 leading-5">
-                {data.live.column === "HARD_SIGNAL" ? data.live.invalidate : data.snapshot.invalidate}
+                {data.live.column === "HARD_SIGNAL" || data.live.column === "ENTRY" ? data.live.invalidate : data.snapshot.invalidate}
               </dd>
             </div>
+            {data.live.column === "ENTRY" && data.live.signal?.entryFirstAt ? (
+              <div className="px-3.5 py-2.5">
+                <dt className="text-[11px] text-muted">首次识别入场</dt>
+                <dd className="num mt-0.5 leading-5">
+                  {data.live.signal.entryFirstAt} <span className="text-[11px] text-muted">上海 · 扫描台识别时间，不是信号 K 时间</span>
+                </dd>
+              </div>
+            ) : null}
             {data.levels ? (
               <div className="px-3.5 py-2.5">
                 <dt className="text-[11px] text-muted">

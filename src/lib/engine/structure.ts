@@ -152,6 +152,19 @@ interface Eval {
   signalOhlc?: [number, number, number, number];
 }
 
+/**
+ * Walks every sweep event on the level and keeps the NEWEST valid signal.
+ *
+ * It used to return on the first event, which meant a level that swept and
+ * reclaimed with a weak candle was parked at "还差收盘信号 K" forever, and a
+ * level whose signal was later stopped out could never re-arm (the same dead
+ * signal was returned on every scan until the level aged out). Re-arming is
+ * the point: a second sweep+reclaim is a second signal.
+ *
+ * A later weak reclaim does NOT erase an earlier valid signal — the caller's
+ * invalidation check decides whether that signal is still alive. A true break
+ * still ends the level immediately.
+ */
 function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, cfg: ScanConfig): Eval {
   const side: Side = eq.side === "low" ? "long" : "short";
   const last = eq.members.reduce((max, member) => Math.max(max, member.index), 0);
@@ -159,6 +172,9 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
   const pierceEps = cfg.pierceEpsTolK * tol;
   const minDepth = cfg.minSweepDepthTolK * tol;
   const maxDepth = cfg.maxSweepDepthAtrK * atrValue;
+
+  let latest: Eval | null = null;
+  let lastComplete: Eval | null = null;
 
   for (let i = last + 1; i < bars.length; i++) {
     const pierced = side === "long" ? bars[i].low < level - pierceEps : bars[i].high > level + pierceEps;
@@ -211,17 +227,21 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
     }
 
     if (depth < minDepth) {
-      i = i + consumed - 1;
+      i += consumed - 1;
       continue;
     }
 
     let chosen: Bar | null = signalOk(signal, side, level, cfg) ? signal : null;
+    let chosenIndex = signalIndex;
     if (!chosen && cfg.signalExtraBars > 0) {
       const next = bars[signalIndex + 1];
-      if (next && closesThrough(next, side, level) && signalOk(next, side, level, cfg)) chosen = next;
+      if (next && closesThrough(next, side, level) && signalOk(next, side, level, cfg)) {
+        chosen = next;
+        chosenIndex = signalIndex + 1;
+      }
     }
     if (!chosen) {
-      return {
+      latest = {
         complete: false,
         missing: "signal",
         sweepExtreme: extreme,
@@ -229,16 +249,22 @@ function evaluateEq(bars: Bar[], eq: EqualLevel, atrValue: number, tol: number, 
         signalTime: signal.time,
         signalOhlc: [signal.open, signal.high, signal.low, signal.close],
       };
+      // Resume after the reclaim bar so a later sweep can still be found.
+      i = signalIndex;
+      continue;
     }
-    return {
+    latest = {
       complete: true,
       sweepExtreme: extreme,
       sweepTime: extremeTime,
       signalTime: chosen.time,
       signalOhlc: [chosen.open, chosen.high, chosen.low, chosen.close],
     };
+    lastComplete = latest;
+    // Resume after the signal bar: a later sweep may be the newer signal.
+    i = chosenIndex;
   }
-  return { complete: false, missing: "sweep" };
+  return lastComplete ?? latest ?? { complete: false, missing: "sweep" };
 }
 
 export function channelConflicts(channel: Channel, side: Side): boolean {
@@ -247,27 +273,22 @@ export function channelConflicts(channel: Channel, side: Side): boolean {
 }
 
 /**
- * Two distinct rules:
- * - Doc 7.5: a close beyond the sweep extreme kills the setup. Only closed
- *   bars count, so an unfinished bar cannot manufacture a signal or a death.
- * - Stop: a trade through the stop kills it immediately, closed or not. A
- *   intraday wick that touches the stop is a filled stop in real trading;
- *   waiting for the close would leave a dead setup on the hard-signal board.
+ * Two distinct rules, both anchored to the SIGNAL candle (黄总 2026-12-07):
+ * - A close beyond the signal candle's wick extreme kills the setup.
+ * - A trade through the stop (that same extreme, plus a small buffer) kills it
+ *   immediately, closed bar or not: an intraday wick that touches the stop is
+ *   a filled stop in real trading.
+ * The stop is checked first: when a bar both closes through the level and
+ * trades through the stop, "stopped" is the honest label.
  */
 function invalidationReason(
   closed: Bar[],
   allBars: Bar[],
   side: Side,
-  extreme: number,
+  signalLevel: number,
   signalTime: string,
   stop: number | undefined,
 ): "close" | "stop" | null {
-  const start = closed.findIndex((bar) => bar.time === signalTime);
-  if (start < 0) return null;
-  for (let i = start + 1; i < closed.length; i++) {
-    if (side === "long" && closed[i].close < extreme) return "close";
-    if (side === "short" && closed[i].close > extreme) return "close";
-  }
   if (stop != null) {
     const signalIdx = allBars.findIndex((bar) => bar.time === signalTime && !bar.anomaly);
     if (signalIdx >= 0) {
@@ -278,6 +299,12 @@ function invalidationReason(
         if (side === "short" && bar.high >= stop) return "stop";
       }
     }
+  }
+  const start = closed.findIndex((bar) => bar.time === signalTime);
+  if (start < 0) return null;
+  for (let i = start + 1; i < closed.length; i++) {
+    if (side === "long" && closed[i].close < signalLevel) return "close";
+    if (side === "short" && closed[i].close > signalLevel) return "close";
   }
   return null;
 }
@@ -495,13 +522,25 @@ export function scanTimeframe(
     }
 
     if (setup.complete && setup.signalTime && setup.signalOhlc && setup.sweepExtreme != null) {
-      const entry = setup.signalOhlc[3];
+      // The stop is the SIGNAL candle's wick extreme, fixed for the life of the
+      // setup (黄总 2026-12-07). It used to sit outside the sweep extreme, which
+      // drifted when the sweep and the reclaim were different bars. The smaller
+      // timeframe may improve the entry later, but never moves this.
+      const signalLevel = setup.side === "long" ? setup.signalOhlc[2] : setup.signalOhlc[1];
       const buffer = Math.max(tol * 0.15, atrValue * 0.05);
-      const stop = setup.side === "long" ? setup.sweepExtreme - buffer : setup.sweepExtreme + buffer;
-      setup.entry = entry;
-      setup.stop = stop;
+      const stop = setup.side === "long" ? signalLevel - buffer : signalLevel + buffer;
       const signalBar = closed.find((bar) => bar.time === setup.signalTime);
       const signalIndex = signalBar ? closed.indexOf(signalBar) : -1;
+      // One bar of confirmation on the signal's own timeframe: the next close,
+      // if it holds the signal candle's close, IS the entry.
+      const follow = judgeFollow(closed, signalIndex, setup.side, setup.signalOhlc[3]);
+      const entry =
+        follow.kind === "confirmed" && follow.confirmPrice != null
+          ? follow.confirmPrice
+          : setup.signalOhlc[3];
+      setup.entry = entry;
+      setup.stop = stop;
+      setup.follow = follow;
       if (signalBar && signalIndex >= 0) {
         // Targets may only use structure that already existed at the signal,
         // otherwise the plan is built from swings that formed afterwards.
@@ -529,13 +568,11 @@ export function scanTimeframe(
       }
       setup.invalidateText =
         setup.side === "long"
-          ? `${tfLabel(tf)}收盘跌破 ${trimPrice(setup.sweepExtreme)}`
-          : `${tfLabel(tf)}收盘升破 ${trimPrice(setup.sweepExtreme)}`;
-      // Follow-through is judged on closed bars of the signal's own timeframe.
-      // It only grades/promotes a live setup; an invalidated one keeps its
-      // dead state regardless of how the bars after the signal behaved.
-      setup.follow = judgeFollow(bars, signalIndex, setup.side, setup.signalOhlc, setup.sweepExtreme);
-      const broken = invalidationReason(closed, bars, setup.side, setup.sweepExtreme, setup.signalTime, stop);
+          ? `${tfLabel(tf)}收盘跌破 ${trimPrice(signalLevel)}`
+          : `${tfLabel(tf)}收盘升破 ${trimPrice(signalLevel)}`;
+      // Invalidation is judged on the signal's own timeframe; the stop check
+      // also sees unclosed bars because a touched stop is already filled.
+      const broken = invalidationReason(closed, bars, setup.side, signalLevel, setup.signalTime, stop);
       if (broken) {
         setup.invalidated = true;
         setup.stopHit = broken === "stop";

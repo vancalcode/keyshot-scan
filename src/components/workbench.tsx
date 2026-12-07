@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SettingsPanel } from "@/components/settings-panel";
 import { COLUMN_LABEL, COLUMN_ORDER, VENUE_LABEL, columnTone, splitQuoteLabel } from "@/lib/format";
 import { MARKET_GROUPS, instrumentsInGroup, marketGroupOf, type MarketGroup } from "@/lib/markets";
 import {
@@ -151,6 +152,7 @@ export function Workbench({
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [restoreArmed, setRestoreArmed] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const list = useMemo(() => mergeWatchlist(patch), [patch]);
   const inflight = useRef(false);
   const retryAfter = useRef(0);
@@ -504,6 +506,14 @@ export function Workbench({
             >
               回到 12-05 快照
             </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="打开设置"
+              className="rounded-lg border border-line px-3 py-1.5 text-[13px] text-muted transition-colors hover:bg-paper hover:text-ink"
+            >
+              设置
+            </button>
           </div>
         </div>
       </header>
@@ -665,7 +675,7 @@ export function Workbench({
         </section>
 
         <footer className="mt-10 border-t border-line pt-4 text-[12.5px] leading-6 text-muted">
-          <p>硬规则不能关：至少两个较清晰的等高或等低、流动性清扫、信号 K 收盘确认；等点在通道里不反做。跨周期等点开着，日线 EMA20 方向过滤默认关闭。</p>
+          <p>硬规则不能关：一个清晰的前低/前高（≥2 个触点更优先）、流动性清扫、信号 K 收盘确认、下一根收盘守住信号 K 收盘才算入场；等点在通道里不反做。跨周期等点开着，日线 EMA20 方向过滤默认关闭。</p>
           <p className="mt-1">观察池不含沪金、沪银、焦炭、菜粕、纳指、日经。A 股按代码手动加入，不预置也不编价格；T+1 和涨跌停只做提示，不改规则。个人研究工作台，不是交易建议，不下单。行情来自 OKX 公开接口和新浪期货 / A 股，可能延迟或缺失。</p>
           <p className="mt-2">
             K 线组件{" "}
@@ -678,6 +688,7 @@ export function Workbench({
           </p>
         </footer>
       </main>
+      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }
@@ -710,7 +721,7 @@ function FilterChip({
 }
 
 function emptyCopy(column: ColumnStatus): string {
-  if (column === "ENTRY") return "还没有信号被确认跟随";
+  if (column === "ENTRY") return "还没有信号被确认入场";
   if (column === "HARD_SIGNAL") return "没有同时满足四条硬条件的标的";
   if (column === "CANDIDATE") return "等点已成，还没等到清扫";
   if (column === "NO_STRUCTURE") return "近期没有清晰的双等点";
@@ -778,6 +789,11 @@ function Card({
           {stamp ? <span className="num ml-auto shrink-0">{stamp}</span> : null}
         </p>
         <p className={`mt-1.5 leading-5 ${strong ? "text-[13px] text-ink" : "text-[12.5px] text-ink/80"}`}>{row.summary}</p>
+        {column === "ENTRY" && row.entryFirstAt ? (
+          <p className="num mt-1.5 border-t border-line pt-1.5 text-[11px] leading-4 text-muted">
+            首次识别入场：{row.entryFirstAt}
+          </p>
+        ) : null}
         {strong && row.invalidate !== "—" ? (
           <p className="mt-1.5 border-t border-line pt-1.5 text-[11px] leading-4 text-muted">作废：{row.invalidate}</p>
         ) : null}

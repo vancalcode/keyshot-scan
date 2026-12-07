@@ -1,5 +1,6 @@
 import { clientKey, consumeScanBudget, MAX_BODY_CHARS } from "@/lib/rate-limit";
 import { runScanDetailed } from "@/lib/market/present";
+import { recordEntryRows } from "@/lib/server/entry-first";
 import { createStore } from "@/lib/server/store";
 import { resolveScanUniverse } from "@/lib/watchlist-edit";
 
@@ -21,14 +22,17 @@ export async function POST(request: Request) {
     if (text.length > MAX_BODY_CHARS) {
       return Response.json({ error: "请求太大，没有扫描" }, { status: 413 });
     }
+    const now = new Date();
     if (!text.trim()) {
-      const { board, pages } = await runScanDetailed(new Date());
+      const { board, pages } = await runScanDetailed(now);
+      await recordEntryRows(board.rows, store, now);
       await store.putPages(pages).catch(() => {});
       return Response.json(board);
     }
     const body = JSON.parse(text) as { ids?: unknown; instruments?: unknown };
     const resolved = resolveScanUniverse(body.instruments, body.ids);
-    const { board, pages } = await runScanDetailed(new Date(), resolved.ids, resolved.instruments);
+    const { board, pages } = await runScanDetailed(now, resolved.ids, resolved.instruments);
+    await recordEntryRows(board.rows, store, now);
     // An interactive scan already paid for the bars; the next click on a symbol
     // should not pay for them again.
     await store.putPages(pages).catch(() => {});

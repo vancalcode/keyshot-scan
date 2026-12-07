@@ -2,6 +2,7 @@ import { Redis } from "@upstash/redis";
 import type { InstrumentPageData } from "../market/present";
 import type { BoardSnapshot, SignalOutcome } from "../types";
 import type { WatchlistPatch } from "../watchlist-edit";
+import { DEFAULT_NOTIFICATION_SETTINGS, type NotificationSettings } from "./settings";
 
 const KEYS = {
   watchlist: "ks:watchlist",
@@ -13,6 +14,8 @@ const KEYS = {
   lock: (name: string) => `ks:lock:${name}`,
   journal: "ks:journal",
   archive: "ks:archive",
+  notifySettings: "ks:notify-settings",
+  entryFirst: "ks:entry-first",
 } as const;
 
 /** A signal that keeps re-appearing on the same bar should not re-send for weeks. */
@@ -23,6 +26,13 @@ const TICK_TTL_SEC = 3 * 24 * 60 * 60;
 const MAIL_TTL_SEC = 2 * 24 * 60 * 60;
 const JOURNAL_TTL_SEC = 180 * 24 * 60 * 60;
 const ARCHIVE_TTL_SEC = 365 * 24 * 60 * 60;
+const ENTRY_FIRST_TTL_SEC = 180 * 24 * 60 * 60;
+
+/** When this scanner first saw a signal on the entry board (Shanghai wall clock). */
+export interface EntryFirstRecord {
+  at: string;
+  atMs: number;
+}
 
 export interface StoredBoard {
   savedAt: number;
@@ -46,6 +56,10 @@ export interface TickRecord {
   hard: number;
   newSignals: number;
   mailed: number;
+  /** WeCom messages actually sent this tick. */
+  notified?: number;
+  /** Signals sitting on the entry board this tick. */
+  entries?: number;
   closed: number;
   archived?: number;
   errors: string[];
@@ -120,6 +134,11 @@ export interface TickStore {
   upsertJournal(record: SignalRecord): Promise<void>;
   getArchive(): Promise<ArchiveRecord[]>;
   addArchive(record: ArchiveRecord): Promise<void>;
+  getNotifySettings(): Promise<NotificationSettings>;
+  setNotifySettings(settings: NotificationSettings): Promise<void>;
+  /** First write wins: a later re-detection must not move the first-seen time. */
+  getEntryFirst(keys: string[]): Promise<Record<string, EntryFirstRecord>>;
+  markEntryFirst(records: { key: string; at: string; atMs: number }[]): Promise<void>;
 }
 
 /** Upstash returns parsed JSON for JSON-looking strings and strings otherwise. */
@@ -226,6 +245,35 @@ export function createUpstashStore(redis: Redis): TickStore {
       await redis.hsetnx(KEYS.archive, record.key, JSON.stringify(record));
       await redis.expire(KEYS.archive, ARCHIVE_TTL_SEC);
     },
+    async getNotifySettings() {
+      const stored = decode<NotificationSettings>(await redis.get(KEYS.notifySettings));
+      return stored ? { ...DEFAULT_NOTIFICATION_SETTINGS, ...stored } : { ...DEFAULT_NOTIFICATION_SETTINGS };
+    },
+    async setNotifySettings(settings) {
+      await redis.set(KEYS.notifySettings, JSON.stringify(settings));
+    },
+    async getEntryFirst(keys) {
+      const found: Record<string, EntryFirstRecord> = {};
+      if (keys.length === 0) return found;
+      const pipeline = redis.pipeline();
+      for (const key of keys) pipeline.hget(KEYS.entryFirst, key);
+      const results = await pipeline.exec();
+      results.forEach((entry, index) => {
+        const value = Array.isArray(entry) ? entry[1] : entry;
+        const record = decode<EntryFirstRecord>(value);
+        if (record && Number.isFinite(record.atMs)) found[keys[index]] = record;
+      });
+      return found;
+    },
+    async markEntryFirst(records) {
+      if (records.length === 0) return;
+      const pipeline = redis.pipeline();
+      for (const record of records) {
+        pipeline.hsetnx(KEYS.entryFirst, record.key, JSON.stringify({ at: record.at, atMs: record.atMs }));
+      }
+      await pipeline.exec();
+      await redis.expire(KEYS.entryFirst, ENTRY_FIRST_TTL_SEC);
+    },
   };
 }
 
@@ -240,6 +288,8 @@ export function createMemoryStore(): TickStore {
   const locks = new Map<string, number>();
   const journal = new Map<string, SignalRecord>();
   const archive = new Map<string, ArchiveRecord>();
+  let notifySettings: NotificationSettings = { ...DEFAULT_NOTIFICATION_SETTINGS };
+  const entryFirst = new Map<string, EntryFirstRecord>();
   return {
     kind: "memory",
     async getWatchlist() {
@@ -298,6 +348,27 @@ export function createMemoryStore(): TickStore {
     },
     async addArchive(record) {
       if (!archive.has(record.key)) archive.set(record.key, record);
+    },
+    async getNotifySettings() {
+      return { ...notifySettings };
+    },
+    async setNotifySettings(settings) {
+      notifySettings = { ...settings };
+    },
+    async getEntryFirst(keys) {
+      const found: Record<string, EntryFirstRecord> = {};
+      for (const key of keys) {
+        const record = entryFirst.get(key);
+        if (record) found[key] = record;
+      }
+      return found;
+    },
+    async markEntryFirst(records) {
+      for (const record of records) {
+        if (!entryFirst.has(record.key)) {
+          entryFirst.set(record.key, { at: record.at, atMs: record.atMs });
+        }
+      }
     },
   };
 }

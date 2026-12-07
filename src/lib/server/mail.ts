@@ -60,16 +60,16 @@ function price(value: number | undefined | null): string {
   return value == null || !Number.isFinite(value) ? "—" : trimPrice(value);
 }
 
-function pageUrl(id: string, contract: string): string {
+export function pageUrl(id: string, contract: string): string {
   return `${baseUrl()}/instruments/${encodeURIComponent(id)}?contract=${encodeURIComponent(contract)}`;
 }
 
-interface Line {
+export interface Line {
   label: string;
   value: string;
 }
 
-function detailLines(page: InstrumentPageData): Line[] {
+export function detailLines(page: InstrumentPageData): Line[] {
   const signal = page.live.signal;
   const lines: Line[] = [];
   lines.push({ label: "合约", value: `${page.contract} · ${page.venueLabel}` });
@@ -92,6 +92,7 @@ function detailLines(page: InstrumentPageData): Line[] {
       });
     }
     lines.push({ label: "入场", value: price(signal.entry) });
+    if (signal.entryFirstAt) lines.push({ label: "首次识别入场", value: signal.entryFirstAt });
     lines.push({ label: "止损", value: price(signal.stop) });
     if (signal.targets.length > 0) {
       lines.push({
@@ -108,19 +109,23 @@ function detailLines(page: InstrumentPageData): Line[] {
   return lines;
 }
 
-export function buildSignalMail(pages: InstrumentPageData[], now: Date): MailContent {
+export function buildSignalMail(
+  pages: InstrumentPageData[],
+  now: Date,
+  kind: "硬信号" | "入场确认" = "硬信号",
+): MailContent {
   const first = pages[0];
   const subject =
     pages.length === 1
-      ? `[Keyshot] 硬信号 · ${first.symbol} ${first.live.sideLabel} · ${formatShanghai(now, false).slice(5)}`
-      : `[Keyshot] 硬信号 ${pages.length} 条 · ${formatShanghai(now, false).slice(5)}`;
+      ? `[Keyshot] ${kind} · ${first.symbol} ${first.live.sideLabel} · ${formatShanghai(now, false).slice(5)}`
+      : `[Keyshot] ${kind} ${pages.length} 条 · ${formatShanghai(now, false).slice(5)}`;
   const textLines: string[] = [
-    `流动性扫描台 · 硬信号提醒（${formatShanghai(now, false)} 上海）`,
-    "同一根信号 K 不会重复提醒；换了合约或出现新的信号 K 才会再发。",
+    `流动性扫描台 · ${kind}提醒（${formatShanghai(now, false)} 上海）`,
+    "同一根信号 K 的首次入场只提醒一次；换了合约或出现新的信号 K 才会再发。",
     "",
   ];
   const htmlBlocks: string[] = [
-    `<p style="margin:0 0 4px;font-size:15px;font-weight:600">流动性扫描台 · 硬信号提醒</p>`,
+    `<p style="margin:0 0 4px;font-size:15px;font-weight:600">流动性扫描台 · ${kind}提醒</p>`,
     `<p style="margin:0 0 12px;color:#666;font-size:12px">扫描时间 ${esc(formatShanghai(now, false))}（上海）· 同一信号不重复提醒</p>`,
   ];
   pages.forEach((page, index) => {
@@ -160,9 +165,14 @@ function recipients(): { from: string; to: string } {
   };
 }
 
-export async function sendSignalMail(pages: InstrumentPageData[], now = new Date()): Promise<MailResult> {  if (pages.length === 0) return { ok: true };
+export async function sendSignalMail(
+  pages: InstrumentPageData[],
+  now = new Date(),
+  kind: "硬信号" | "入场确认" = "硬信号",
+): Promise<MailResult> {
+  if (pages.length === 0) return { ok: true };
   if (!mailConfigured()) return { ok: false, error: "没有配置 SMTP_USER / SMTP_PASS" };
-  const content = buildSignalMail(pages, now);
+  const content = buildSignalMail(pages, now, kind);
   try {
     const info = await getTransport().sendMail({ ...recipients(), subject: content.subject, text: content.text, html: content.html });
     return { ok: true, messageId: info.messageId };

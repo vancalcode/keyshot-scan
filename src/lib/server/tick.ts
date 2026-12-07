@@ -6,12 +6,16 @@ import { snapshotRow } from "../snapshot";
 import { formatShanghai } from "../time";
 import type { BoardSnapshot, ColumnStatus, Instrument, WorkbenchRow } from "../types";
 import { emptyWatchlistPatch, mergeWatchlist } from "../watchlist-edit";
+import { recordEntryRows, stampEntryPage } from "./entry-first";
 import { mailMaxPerDay, sendSignalClosedMail, sendSignalMail, type MailResult } from "./mail";
+import { DEFAULT_NOTIFICATION_SETTINGS, resolveWebhook } from "./settings";
 import type { SignalRecord, TickRecord, TickStore } from "./store";
+import { sendEntryWecom, type WecomResult } from "./wecom";
 
 export type Scanner = (ids: string[], universe: Instrument[], deadlineMs: number) => Promise<ScanPayload>;
-export type Mailer = (pages: InstrumentPageData[], now: Date) => Promise<MailResult>;
+export type Mailer = (pages: InstrumentPageData[], now: Date, kind?: "硬信号" | "入场确认") => Promise<MailResult>;
 export type ClosedMailer = (records: SignalRecord[], now: Date) => Promise<MailResult>;
+export type WecomNotifier = (pages: InstrumentPageData[], now: Date, webhook: string) => Promise<WecomResult>;
 
 export interface TickInput {
   now: Date;
@@ -20,6 +24,7 @@ export interface TickInput {
   scan?: Scanner;
   mailer?: Mailer;
   closedMailer?: ClosedMailer;
+  wecomNotifier?: WecomNotifier;
   groupDeadlineMs?: number;
   /** Stop starting new groups after this, so the function returns before its limit. */
   totalBudgetMs?: number;
@@ -43,6 +48,7 @@ export async function runTick({
   scan,
   mailer = sendSignalMail,
   closedMailer = sendSignalClosedMail,
+  wecomNotifier = sendEntryWecom,
   groupDeadlineMs = 45_000,
   totalBudgetMs = 240_000,
 }: TickInput): Promise<TickRecord> {
@@ -64,6 +70,7 @@ export async function runTick({
       hard: 0,
       newSignals: 0,
       mailed: 0,
+      notified: 0,
       closed: 0,
       errors: [],
       partial: false,
@@ -73,6 +80,8 @@ export async function runTick({
   }
 
   try {
+    const settings = await store.getNotifySettings().catch(() => ({ ...DEFAULT_NOTIFICATION_SETTINGS }));
+    const webhook = resolveWebhook(settings);
     const patch = await store.getWatchlist().catch(() => null);
     const universe = mergeWatchlist(patch ?? emptyWatchlistPatch());
     const groups = openGroups(now, universe);
@@ -131,30 +140,63 @@ export async function runTick({
       errors,
     };
 
-    const signals = [...pages.values()].filter(
-      (page) =>
-        (page.live.column === "HARD_SIGNAL" || page.live.column === "ENTRY") && page.live.signal,
-    );
-    const signalKeys = signals.map((page) => page.live.signal?.key ?? "").filter(Boolean);
+    // The first-recognised-entry clock is independent of notifications: a
+    // signal seen on the entry board starts its clock even when every channel
+    // is switched off.
+    await recordEntryRows(rows, store, now);
+    for (const page of pages.values()) await stampEntryPage(page, store);
+
+    // Notification moment = the first time this signal lands in ENTRY, not the
+    // moment the hard signal appeared. The `entry:` prefix keeps this dedupe
+    // separate from the historical raw signal key.
+    const entries = [...pages.values()].filter((page) => page.live.column === "ENTRY" && page.live.signal);
+    const notifyKeys = entries.map((page) => `entry:${page.live.signal?.key}`);
     let seen = new Set<string>();
-    if (signalKeys.length > 0) {
-      seen = await store.getSignalKeys(signalKeys).catch(() => new Set<string>());
+    if (notifyKeys.length > 0) {
+      seen = await store.getSignalKeys(notifyKeys).catch(() => new Set<string>());
     }
-    const fresh = signals.filter((page) => !seen.has(page.live.signal?.key ?? ""));
+    const fresh = entries.filter((page) => !seen.has(`entry:${page.live.signal?.key}`));
     let mailed = 0;
+    let notified = 0;
     if (fresh.length > 0) {
-      const day = shanghaiToday(now).replace(/-/g, "");
-      const count = await store.incrMailCount(day).catch(() => 0);
-      if (count > mailMaxPerDay()) {
-        errors.push(`今天的邮件数到了上限（${mailMaxPerDay()}），这条信号没有发`);
-      } else {
-        const result = await mailer(fresh, now).catch((error) => ({ ok: false, error: errorText(error, "邮件发送失败") }));
-        if (result.ok) {
-          mailed = fresh.length;
-          await store.markSignals(fresh.map((page) => page.live.signal?.key ?? "").filter(Boolean), formatShanghai(now, false)).catch(() => {});
+      const sent: boolean[] = [];
+      const freshKeys = fresh.map((page) => page.live.signal?.key ?? "").filter(Boolean);
+      if (settings.email) {
+        const day = shanghaiToday(now).replace(/-/g, "");
+        const count = await store.incrMailCount(day).catch(() => 0);
+        if (count > mailMaxPerDay()) {
+          errors.push(`今天的邮件数到了上限（${mailMaxPerDay()}），这条入场确认没有发`);
         } else {
-          errors.push(`邮件没发出去：${result.error ?? "未知原因"}`);
+          const result = await mailer(fresh, now, "入场确认").catch((error) => ({
+            ok: false,
+            error: errorText(error, "邮件发送失败"),
+          }));
+          if (result.ok) {
+            mailed = fresh.length;
+            sent.push(true);
+          } else {
+            errors.push(`入场确认邮件没发出去：${result.error ?? "未知原因"}`);
+          }
         }
+      }
+      if (settings.wecom && webhook) {
+        const result = await wecomNotifier(fresh, now, webhook).catch((error) => ({
+          ok: false,
+          error: errorText(error, "企业微信通知失败"),
+        }));
+        if (result.ok) {
+          notified = fresh.length;
+          sent.push(true);
+        } else {
+          errors.push(`企业微信通知没发出去：${result.error ?? "未知原因"}`);
+        }
+      }
+      if (sent.some(Boolean)) {
+        // Mark both the new entry key and the legacy signal key: a rolled
+        // contract or a new signal candle still produces a fresh notification.
+        await store
+          .markSignals([...notifyKeys, ...freshKeys], formatShanghai(now, false))
+          .catch(() => {});
       }
     }
 
@@ -239,7 +281,7 @@ export async function runTick({
       }
     }
 
-    if (closed.length > 0) {
+    if (closed.length > 0 && settings.email) {
       const result = await closedMailer(closed, now).catch((error) => ({ ok: false, error: errorText(error, "邮件发送失败") }));
       if (!result.ok) errors.push(`信号结束邮件没发出去：${result.error ?? "未知原因"}`);
     }
@@ -254,6 +296,8 @@ export async function runTick({
       hard: rows.filter((row) => row.column === "HARD_SIGNAL" || row.column === "ENTRY").length,
       newSignals: fresh.length,
       mailed,
+      notified,
+      entries: entries.length,
       closed: closed.length,
       archived: closed.filter((item) => item.outcome === "stopped" || item.outcome === "target").length,
       errors,

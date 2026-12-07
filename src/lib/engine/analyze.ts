@@ -17,7 +17,7 @@ import type {
   Timeframe,
 } from "../types";
 import { applyBias, computeBias, referenceBias } from "./bias";
-import { findEntry, smallerTimeframe } from "./entry";
+import { ENTRY_NOTE, findEntry, frameAlias, smallerTimeframe } from "./entry";
 import { emptyScoreParts, scoreParts as scorePartsOf, scoreSetup } from "./score";
 import { freshestBar, labelFromBar } from "../quote";
 import { tfLabel, trimPrice } from "../format";
@@ -85,12 +85,30 @@ function near(price: number, keys: number[], distance: number): boolean {
   return keys.some((key) => Math.abs(price - key) <= distance);
 }
 
+/**
+ * `1H` (OKX) and `60m` (Sina futures) are the same period under two labels, so
+ * a 1d signal can look for its entry on whichever one the feed actually has.
+ */
+function resolveFrame(
+  prepared: Partial<Record<Timeframe, Bar[]>>,
+  tf: Timeframe | null,
+): { tf: Timeframe; bars: Bar[] } | null {
+  if (!tf) return null;
+  const direct = prepared[tf];
+  if (direct) return { tf, bars: direct };
+  const alias = frameAlias(tf);
+  const aliased = alias ? prepared[alias] : undefined;
+  return alias && aliased ? { tf: alias, bars: aliased } : null;
+}
+
 function tradable(setup: Setup): boolean {
   return !setup.filtered && !setup.exhausted && !setup.invalidated && !setup.trueBreak;
 }
 
 function isHard(setup: Setup): boolean {
-  return setup.complete && tradable(setup) && !setup.capColumn;
+  // A failed one-bar confirmation is neither a hard signal nor an entry: the
+  // next close broke the signal candle's close, so it drops to the watch column.
+  return setup.complete && tradable(setup) && !setup.capColumn && setup.follow?.kind !== "failed";
 }
 
 function rank(setup: Setup): number {
@@ -244,7 +262,10 @@ function summaryFor(
   ) {
     const confirmed = setup.xtfConfirmed ? "，更大周期对照也对得上" : "";
     const follow = setup.follow ? `。${setup.follow.note}` : "";
-    const entry = column === "ENTRY" && setup.entryKind ? `，小周期 ${setup.entryTf} 入场 ${trimPrice(setup.entry ?? 0)}` : "";
+    const entry =
+      column === "ENTRY" && setup.entry != null
+        ? `，${setup.entryKind ? `小周期 ${setup.entryTf}` : "确认K收盘"}入场 ${trimPrice(setup.entry)}`
+        : "";
     return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}${follow}${entry}`;
   }
   if (setup.trueBreak && setup.sweepExtreme != null) {
@@ -267,6 +288,10 @@ function summaryFor(
     }
     return `${eqName}之后收盘已经打掉清扫极值，结构作废`;
   }
+  if (setup.follow?.kind === "failed") {
+    const level = setup.signalOhlc?.[3];
+    return `${eqName} ${trimPrice(setup.eqPrice)} 的信号 K 收 ${trimPrice(level ?? setup.eqPrice)}，下一根收盘没守住，不算确认，回到观察`;
+  }
   if (setup.missing === "signal" && setup.sweepExtreme != null) {
     return `${eqName} ${trimPrice(setup.eqPrice)} 已刺到 ${trimPrice(setup.sweepExtreme)}，还差收盘信号 K`;
   }
@@ -283,16 +308,18 @@ function nextFor(column: ColumnStatus, instrument: Instrument): string {
   if (column === "ENTRY") {
     if (instrument.kind === "a_share") {
       const board = instrument.board ?? "主板";
-      return `小级别找入场；T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效`;
+      return `按入场价执行；T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效`;
     }
-    return "跟随已确认，小级别找入场点；收盘打掉清扫极值就作废";
+    return "按入场价执行；收盘破信号 K 极值就作废，盘中打到止损同样作废";
   }
   if (column === "HARD_SIGNAL") {
     if (instrument.kind === "a_share") {
       const board = instrument.board ?? "主板";
-      return `T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效；收盘打掉清扫极值就作废`;
+      return `等下一根收盘确认；T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效`;
     }
-    return instrument.kind === "futures" ? "夜盘用 15 分钟和 5 分钟跟踪，收盘打掉清扫极值就作废" : "用更小周期跟踪，收盘打掉清扫极值就作废";
+    return instrument.kind === "futures"
+      ? "等下一根收盘确认；夜盘用 15 分钟和 5 分钟跟踪"
+      : "等下一根收盘确认；收盘破信号 K 极值就作废";
   }
   if (column === "CANDIDATE") return "优先等清扫和收盘信号 K，未收盘不算";
   if (column === "WATCH") return "等结构重新坐实，或价格靠近等点";
@@ -472,25 +499,34 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
       (setup.missing === "sweep" || setup.missing === "signal"),
   );
   const breaks = kept.filter((setup) => setup.trueBreak);
-  const faded = kept.filter((setup) => setup.exhausted || setup.invalidated || setup.filtered === "channel_no_fade");
+  // A signal whose next close broke the signal close: not hard, not an entry,
+  // and it outranks a distant candidate because it is the freshest event.
+  const failed = kept.filter((setup) => setup.follow?.kind === "failed");
+  const faded = kept.filter(
+    (setup) => setup.exhausted || setup.invalidated || setup.filtered === "channel_no_fade",
+  );
 
   let column: ColumnStatus = "NO_STRUCTURE";
   let primary: Setup | null = null;
-  // A "hard" setup graduates to the entry board once a later closed bar breaks
-  // the signal candle's high/low. Everything else that is hard stays on the
-  // hard board, graded by its follow-through state.
-  const entry = hard.filter((setup) => setup.follow?.kind === "A");
-  const hardOnly = hard.filter((setup) => setup.follow?.kind !== "A");
+  // One bar of confirmation (黄总 2026-12-07): a hard setup whose next closed
+  // bar held the signal candle's wick extreme is live and has an entry price,
+  // so it graduates to the entry board. Everything still waiting for that bar
+  // stays on the hard board.
+  const entry = hard.filter((setup) => setup.follow?.kind === "confirmed");
+  const hardOnly = hard.filter((setup) => setup.follow?.kind !== "confirmed");
   if (entry.length > 0) {
     column = "ENTRY";
     primary = best(entry);
   } else if (hardOnly.length > 0) {
     column = "HARD_SIGNAL";
     primary = best(hardOnly);
+  } else if (failed.length > 0) {
+    column = "WATCH";
+    primary = best(failed);
   } else if (capped.length > 0) {
-    column = capped.some((setup) => setup.capColumn === "CANDIDATE") ? "CANDIDATE" : "WATCH";
-    primary = best(capped.filter((setup) => setup.capColumn === column).concat(column === "CANDIDATE" ? [] : capped));
-    if (column === "CANDIDATE") primary = best(capped.filter((setup) => setup.capColumn === "CANDIDATE"));
+    const asCandidate = capped.filter((setup) => setup.capColumn === "CANDIDATE");
+    column = asCandidate.length > 0 ? "CANDIDATE" : "WATCH";
+    primary = best(asCandidate.length > 0 ? asCandidate : capped);
   } else if (counter.length > 0) {
     column = "WATCH";
     primary = best(counter);
@@ -526,33 +562,38 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
     }
   }
 
-  // 顺大趋势，逆小趋势: direction comes from the big timeframe's follow-through;
-  // the actual entry is located on the next smaller timeframe (C > B > A).
-  // A signal with strong follow but no small-timeframe entry stays HARD_SIGNAL.
+  // The entry already exists: it is the confirming bar's close. The smaller
+  // timeframe only refines the FILL inside that window (C > B > A), and only
+  // when it does not pay up over the confirmation close. The stop never moves.
   let entryPoint: ReturnType<typeof findEntry> = null;
-  let entryPending = false;
-  if (column === "ENTRY" && primary?.signalOhlc && primary.signalTime) {
+  if (column === "ENTRY" && primary?.signalOhlc && primary.signalTime && primary.stop != null) {
+    const confirmTime = primary.follow?.confirmTime ?? primary.signalTime;
+    const confirmPrice = primary.follow?.confirmPrice ?? primary.signalOhlc[3];
     // Step down from the structure that produced the signal, not from the
     // timeframe the equal level happened to print on: a 15m signal whose
-    // equal level sits on 5m still looks for its entry on 5m, while keying
-    // off eqTf would ask for 5m -> 5m -> nothing.
-    const smaller = smallerTimeframe(primary.structureTf ?? primary.eqTf);
-    const smallBars = smaller ? prepared[smaller] : undefined;
-    if (smaller && smallBars) {
-      entryPoint = findEntry(smallBars, smaller, primary.side, primary.signalOhlc, primary.signalTime);
-    }
-    if (entryPoint) {
-      primary = {
-        ...primary,
-        entry: entryPoint.price,
-        entryKind: entryPoint.kind,
-        entryTf: entryPoint.tf,
-      };
-    } else {
-      // Follow confirmed but no pullback/washout on the smaller frame yet.
-      column = "HARD_SIGNAL";
-      entryPending = true;
-    }
+    // equal level sits on 5m still looks for its fill on 5m.
+    const frame = resolveFrame(prepared, smallerTimeframe(primary.structureTf ?? primary.eqTf));
+    const found = frame
+      ? findEntry(
+          frame.bars,
+          frame.tf,
+          primary.side,
+          primary.signalOhlc,
+          primary.signalTime,
+          confirmTime,
+          primary.stop,
+        )
+      : null;
+    const better =
+      found != null &&
+      (primary.side === "long" ? found.price <= confirmPrice : found.price >= confirmPrice);
+    if (better) entryPoint = found;
+    primary = {
+      ...primary,
+      entry: entryPoint?.price ?? confirmPrice,
+      entryKind: entryPoint?.kind,
+      entryTf: entryPoint?.tf,
+    };
   }
 
   const singleSwing = column === "WATCH" && !primary;
@@ -576,15 +617,16 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   }
 
   const tags: string[] = [];
-  if (entryPending) tags.push("跟随确认 · 等小周期入场");
   if (column === "ENTRY") {
-    if (entryPoint) tags.push(`${entryPoint.kind} · ${entryPoint.note}`);
-    else tags.push("小周期暂无入场点");
+    tags.push(
+      primary?.entryKind
+        ? `${primary.entryKind} · ${ENTRY_NOTE[primary.entryKind]}`
+        : "按确认K收盘入场",
+    );
     if (primary?.follow) tags.push(primary.follow.note);
   }
-  if (column === "HARD_SIGNAL" && primary?.follow) {
-    tags.push(primary.follow.kind === "none" ? "等跟随·暂无入场" : primary.follow.note);
-  }
+  if (column === "HARD_SIGNAL" && primary?.follow) tags.push(primary.follow.note);
+  if (primary?.follow?.kind === "failed") tags.push("确认失败 · 回观察");
   if (!cfg.biasFilterEnabled) tags.push("方向过滤关");
   if (primary?.xtfConfirmed) tags.push("跨周期对照");
   if (primary?.eqDiscovery === "xtf_map") tags.push("跨周期等点");

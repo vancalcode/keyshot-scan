@@ -1,17 +1,21 @@
 import type { Bar, Side, Timeframe } from "../types";
 
 /**
- * Entry timing after a hard signal is confirmed by follow-through.
+ * Entry refinement after the next-bar confirmation (黄总 2026-12-07).
  *
- * Big timeframe gives the direction (顺大趋势); the smaller timeframe is only
- * used to wait for a counter-move / washout before entering (逆小趋势).
- * A/B/C are graded C > B > A:
- *   C: the smaller timeframe re-runs the whole "前低/前高 swept and reclaimed"
- *      structure. Deepest counter-move, best entry.
- *   B: price comes back into the big signal candle's range and holds the
- *      nearby prior low/high. A normal pullback.
- *   A: the first small bar simply closes through the big signal candle's
- *      high/low. Chasing momentum, worst of the three.
+ * The entry already exists: it is the close of the bar after the signal
+ * candle. This module only looks for a BETTER fill inside that window
+ * (signal bar close → confirming bar close) on the next smaller timeframe:
+ *   C: the small frame sweeps its own prior low/high and closes back, holding
+ *      the stop. Deepest counter-move, best fill.
+ *   B: price comes back into the big signal candle's range and closes on the
+ *      safe side of the stop. A normal pullback.
+ *   A: the first small bar closes through the signal candle's high/low.
+ *      Chasing, worst of the three.
+ *
+ * The stop never moves: it is the big signal candle's wick extreme, so a
+ * refinement is only accepted when it does not pay up over the confirmation
+ * close. Nothing here gates the entry board any more.
  */
 export type EntryKind = "A" | "B" | "C";
 
@@ -31,29 +35,39 @@ export const ENTRY_NOTE: Record<EntryKind, string> = {
   A: "直接突破 · 追",
 };
 
-/** Next smaller timeframe used to look for the entry. */
+/**
+ * Next smaller timeframe used to look for the fill. `1H` and `60m` are the
+ * same period under two labels (OKX vs Sina futures), and both step down to
+ * 15m; `1d` steps to the hourly frame. Without this, every OKX 1H / daily
+ * signal fell through to "no smaller frame" and could never show an entry.
+ */
+const SMALLER: Partial<Record<Timeframe, Timeframe>> = {
+  "1d": "60m",
+  "4H": "15m",
+  "1H": "15m",
+  "60m": "15m",
+  "15m": "5m",
+};
+
 export function smallerTimeframe(tf: Timeframe): Timeframe | null {
-  // 1d -> 60m directly: 4H/1H are the OKX cross-timeframe context frames,
-  // not entry frames for the domestic futures ladder.
-  const ladder: Timeframe[] = ["1d", "60m", "15m", "5m"];
-  const at = ladder.indexOf(tf);
-  return at >= 0 && at + 1 < ladder.length ? ladder[at + 1] : null;
+  return SMALLER[tf] ?? null;
 }
 
-function isSweepAndReclaim(bars: Bar[], side: Side, priorExtreme: number): Bar | null {
-  for (const bar of bars) {
-    if (!bar.confirm || bar.anomaly) continue;
-    const swept = side === "long" ? bar.low < priorExtreme : bar.high > priorExtreme;
-    const reclaimed = side === "long" ? bar.close > priorExtreme : bar.close < priorExtreme;
-    if (swept && reclaimed) return bar;
-  }
+/** `1H` and `60m` are interchangeable; feeds only carry one of them. */
+export function frameAlias(tf: Timeframe): Timeframe | null {
+  if (tf === "60m") return "1H";
+  if (tf === "1H") return "60m";
   return null;
 }
 
+function safeClose(bar: Bar, side: Side, stop: number): boolean {
+  return side === "long" ? bar.close > stop : bar.close < stop;
+}
+
 /**
- * `bars` is the smaller timeframe's prepared bars; only bars after the big
- * signal time are considered. `signalOhlc` / `signalTime` come from the big
- * timeframe. Returns the best-scoring entry found, or null.
+ * `bars` is the smaller timeframe's prepared bars. Only closed bars inside
+ * (signalTime, confirmTime] count: the fill has to be available before the
+ * confirming bar closes, otherwise it is hindsight.
  */
 export function findEntry(
   bars: Bar[],
@@ -61,40 +75,57 @@ export function findEntry(
   side: Side,
   signalOhlc: [number, number, number, number],
   signalTime: string,
+  confirmTime: string,
+  stop: number,
 ): EntryPoint | null {
   const signalHigh = signalOhlc[1];
   const signalLow = signalOhlc[2];
-  const after = bars.filter((bar) => bar.confirm && !bar.anomaly && bar.time > signalTime);
-  if (after.length === 0) return null;
+  const window = bars.filter(
+    (bar) => bar.confirm && !bar.anomaly && bar.time > signalTime && bar.time <= confirmTime,
+  );
+  if (window.length === 0) return null;
 
   const candidates: EntryPoint[] = [];
 
-  // C: on the smaller timeframe, the nearby prior low/high is swept and the
-  // bar closes back above it. Use the most recent swing extreme before the
-  // reclaim as the pool, approximated by the lowest low / highest high of the
-  // bars preceding the reclaim within this window.
-  const cBar = isSweepAndReclaim(after, side, side === "long" ? signalLow : signalHigh);
-  if (cBar) {
-    candidates.push({
-      kind: "C",
-      score: ENTRY_SCORE.C,
-      price: cBar.close,
-      time: cBar.time,
-      tf,
-      note: ENTRY_NOTE.C,
-    });
+  // C: the small frame's own prior extreme is swept and reclaimed, without
+  // paying up over the signal candle. `prior` starts at the first bar of the
+  // window, so this is a small-timeframe washout, not the big signal low.
+  let prior: number | undefined;
+  for (const bar of window) {
+    if (prior != null) {
+      const swept = side === "long" ? bar.low < prior : bar.high > prior;
+      const reclaimed = side === "long" ? bar.close > prior : bar.close < prior;
+      const inside = side === "long" ? bar.close <= signalHigh : bar.close >= signalLow;
+      if (swept && reclaimed && inside && safeClose(bar, side, stop)) {
+        candidates.push({
+          kind: "C",
+          score: ENTRY_SCORE.C,
+          price: bar.close,
+          time: bar.time,
+          tf,
+          note: ENTRY_NOTE.C,
+        });
+        break;
+      }
+    }
+    prior =
+      prior == null
+        ? side === "long"
+          ? bar.low
+          : bar.high
+        : side === "long"
+          ? Math.min(prior, bar.low)
+          : Math.max(prior, bar.high);
   }
 
-  // B: price trades back into the big signal candle's range but holds the
-  // signal candle's near side (其前低/前高). Entry at that holding close.
-  const bBar = after.find((bar) => {
-    const inRange = side === "long" ? bar.low <= signalHigh && bar.high >= signalLow : bar.high >= signalLow && bar.low <= signalHigh;
-    const held = side === "long" ? bar.close >= signalLow : bar.close <= signalHigh;
-    // A breakout close belongs to A, not B: B is a pullback that stays inside
-    // the big signal candle's range.
-    const brokeOut = side === "long" ? bar.close > signalHigh : bar.close < signalLow;
-    return inRange && held && !brokeOut;
-  });
+  // B: first close back inside the big signal candle's range, on the safe
+  // side of the stop.
+  const bBar = window.find(
+    (bar) =>
+      bar.close >= signalLow &&
+      bar.close <= signalHigh &&
+      safeClose(bar, side, stop),
+  );
   if (bBar) {
     candidates.push({
       kind: "B",
@@ -107,7 +138,7 @@ export function findEntry(
   }
 
   // A: first small bar that closes through the big signal candle's high/low.
-  const aBar = after.find((bar) =>
+  const aBar = window.find((bar) =>
     side === "long" ? bar.close > signalHigh : bar.close < signalLow,
   );
   if (aBar) {
