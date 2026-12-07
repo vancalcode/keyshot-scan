@@ -37,6 +37,20 @@ function errorText(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+/**
+ * Older builds did not tag snapshot fallbacks, so a board written before this
+ * change still carries untagged 12-05 rows. Recognise them by content.
+ */
+function looksLikeSnapshot(row: WorkbenchRow): boolean {
+  const snapshot = snapshotRow(row.id);
+  return (
+    snapshot != null &&
+    row.column === snapshot.column &&
+    row.summary === snapshot.summary &&
+    row.lastLabel === snapshot.lastLabel
+  );
+}
+
 interface StageResult {
   mailed: number;
   notified: number;
@@ -162,6 +176,7 @@ export async function runTick({
     const pages = new Map<string, InstrumentPageData>();
     let partial = false;
     let scanned = 0;
+    const scannedIds = new Set<string>();
 
     const previous = await store.getBoard().catch(() => null);
     const rowMap = new Map<string, WorkbenchRow>();
@@ -171,7 +186,7 @@ export async function runTick({
     // detail page always reads live data, so a frozen snapshot row under
     // HARD_SIGNAL would contradict it forever.
     const previousRows = previous?.board.rows ?? [];
-    const hasSnapshotRows = previousRows.some((row) => row.staleSnapshot);
+    const hasSnapshotRows = previousRows.some((row) => row.staleSnapshot || looksLikeSnapshot(row));
     const ageMs = previous ? now.getTime() - previous.savedAt : Number.POSITIVE_INFINITY;
     const coldStart = !previous || ageMs > 60 * 60 * 1000 || hasSnapshotRows;
     const previousMoment = new Date(now.getTime() - 6 * 60 * 1000);
@@ -203,7 +218,10 @@ export async function runTick({
       if (ids.length === 0) continue;
       try {
         const payload = await scanFn(ids, universe, groupDeadlineMs);
-        for (const row of payload.board.rows) rowMap.set(row.id, row);
+        for (const row of payload.board.rows) {
+          rowMap.set(row.id, row);
+          scannedIds.add(row.id);
+        }
         for (const [id, page] of payload.pages) pages.set(id, page);
         scanned += payload.board.rows.length;
         errors.push(...payload.board.errors);
@@ -221,7 +239,11 @@ export async function runTick({
     const rows = universe
       .map((item) => {
         const row = rowMap.get(item.id);
-        if (row) return row;
+        if (row) {
+          return row.staleSnapshot || (!scannedIds.has(item.id) && looksLikeSnapshot(row))
+            ? { ...row, staleSnapshot: true }
+            : row;
+        }
         const snapshot = snapshotRow(item.id);
         return snapshot ? { ...snapshot, staleSnapshot: true } : placeholderRow(item);
       })

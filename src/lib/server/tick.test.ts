@@ -3,6 +3,7 @@ import type { InstrumentPageData, ScanPayload } from "../market/present";
 import type { WorkbenchRow } from "../types";
 import { createMemoryStore } from "./store";
 import { runTick } from "./tick";
+import { snapshotRow } from "../snapshot";
 import { ssConfirmedMaterialized, ssMaterialized } from "./test-fixtures";
 
 const MONDAY_MORNING = new Date("2026-12-07T10:00:00+08:00");
@@ -299,7 +300,11 @@ describe("signal journal", () => {
 });
 
 describe("stale snapshot rows", () => {
-  it("replaces a frozen snapshot row with a live scan on a cold start", async () => {
+  function watchPayload(page: InstrumentPageData, row: WorkbenchRow): ScanPayload {
+    return payloadOf({ ...page, live: { ...page.live, column: "WATCH", signal: null } }, row);
+  }
+
+  it("replaces a tagged snapshot row with a live scan on a cold start", async () => {
     const store = createMemoryStore();
     const { row, page } = ssMaterialized();
     await store.setBoard({
@@ -311,10 +316,32 @@ describe("stale snapshot rows", () => {
       errors: [],
     });
     const liveRow = { ...row, column: "WATCH" as const, staleSnapshot: undefined, signalKey: undefined, outcome: "target" as const };
-    const scan = vi.fn(async () => ({ board: { ...payloadOf(page, row).board, rows: [liveRow] }, pages: new Map() }));
+    const scan = vi.fn(async () => watchPayload(page, liveRow));
     await runTick({ now: MONDAY_MORNING, store, scan, mailer: async () => ({ ok: true }) });
     const board = (await store.getBoard())?.board;
     const ss = board?.rows.find((item) => item.id === "fut.SS");
+    expect(ss?.column).toBe("WATCH");
+    expect(ss?.staleSnapshot).toBeUndefined();
+    expect(scan).toHaveBeenCalled();
+  });
+
+  it("recognises an untagged snapshot row from an older build and re-scans it", async () => {
+    const store = createMemoryStore();
+    const snapshot = snapshotRow("fut.SS");
+    if (!snapshot) throw new Error("missing snapshot row");
+    await store.setBoard({
+      origin: "live",
+      scannedAt: "2026-12-08 02:43",
+      title: "后台扫描",
+      cutoffNote: "",
+      rows: [snapshot],
+      errors: [],
+    });
+    const { row, page } = ssMaterialized();
+    const liveRow = { ...row, column: "WATCH" as const, signalKey: undefined, outcome: "target" as const };
+    const scan = vi.fn(async () => watchPayload(page, liveRow));
+    await runTick({ now: MONDAY_MORNING, store, scan, mailer: async () => ({ ok: true }) });
+    const ss = (await store.getBoard())?.board.rows.find((item) => item.id === "fut.SS");
     expect(ss?.column).toBe("WATCH");
     expect(ss?.staleSnapshot).toBeUndefined();
     expect(scan).toHaveBeenCalled();
