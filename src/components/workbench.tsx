@@ -867,6 +867,14 @@ function Card({
         <p className="mt-0.5 flex items-baseline gap-1.5 text-[11px] text-muted">
           <span className="num min-w-0 truncate">{row.contract}</span>
           <span className="shrink-0">{VENUE_LABEL[row.venue]}</span>
+          {row.staleSnapshot ? (
+            <span
+              className="shrink-0 rounded bg-line/60 px-1 text-[10px] text-muted"
+              title="这一行还是 12-05 的冻结快照，后台还没扫到它；点开详情看的是刚拉的数据"
+            >
+              快照
+            </span>
+          ) : null}
           {row.sideLabel !== "—" ? <span className={`shrink-0 ${sideTone}`}>{row.sideLabel}</span> : null}
           {stamp ? <span className="num ml-auto shrink-0">{stamp}</span> : null}
         </p>

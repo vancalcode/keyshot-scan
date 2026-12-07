@@ -3,7 +3,7 @@ import type { InstrumentPageData, ScanPayload } from "../market/present";
 import type { WorkbenchRow } from "../types";
 import { createMemoryStore } from "./store";
 import { runTick } from "./tick";
-import { ssConfirmedMaterialized } from "./test-fixtures";
+import { ssConfirmedMaterialized, ssMaterialized } from "./test-fixtures";
 
 const MONDAY_MORNING = new Date("2026-12-07T10:00:00+08:00");
 
@@ -295,5 +295,28 @@ describe("signal journal", () => {
     expect(closed).toHaveLength(1);
     expect(closed[0].outcome).toBe("stopped");
     expect(closedMailer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("stale snapshot rows", () => {
+  it("replaces a frozen snapshot row with a live scan on a cold start", async () => {
+    const store = createMemoryStore();
+    const { row, page } = ssMaterialized();
+    await store.setBoard({
+      origin: "live",
+      scannedAt: "2026-12-05 17:37",
+      title: "后台扫描",
+      cutoffNote: "",
+      rows: [{ ...row, column: "HARD_SIGNAL", staleSnapshot: true, lastLabel: "日线收 13830 · 12-04" }],
+      errors: [],
+    });
+    const liveRow = { ...row, column: "WATCH" as const, staleSnapshot: undefined, signalKey: undefined, outcome: "target" as const };
+    const scan = vi.fn(async () => ({ board: { ...payloadOf(page, row).board, rows: [liveRow] }, pages: new Map() }));
+    await runTick({ now: MONDAY_MORNING, store, scan, mailer: async () => ({ ok: true }) });
+    const board = (await store.getBoard())?.board;
+    const ss = board?.rows.find((item) => item.id === "fut.SS");
+    expect(ss?.column).toBe("WATCH");
+    expect(ss?.staleSnapshot).toBeUndefined();
+    expect(scan).toHaveBeenCalled();
   });
 });

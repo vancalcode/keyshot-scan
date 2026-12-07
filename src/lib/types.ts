@@ -249,6 +249,8 @@ export interface WorkbenchRow {
   quoteAtMs?: number;
   /** Stable id of the hard signal on this row, when there is one. */
   signalKey?: string;
+  /** True when this row is the frozen 12-05 snapshot, not a live scan. */
+  staleSnapshot?: boolean;
   /** Shanghai wall clock when this scanner first saw this signal in ENTRY. */
   entryFirstAt?: string;
   entryFirstAtMs?: number;

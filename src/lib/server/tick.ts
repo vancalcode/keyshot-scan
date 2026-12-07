@@ -2,6 +2,7 @@ import { COLUMN_ORDER } from "../format";
 import type { InstrumentPageData, ScanPayload } from "../market/present";
 import { placeholderRow, runScanDetailed } from "../market/present";
 import { openGroups, shanghaiToday, tickGroupIds } from "../sessions";
+import { MARKET_GROUPS, marketGroupOf } from "../markets";
 import { snapshotRow } from "../snapshot";
 import { formatShanghai } from "../time";
 import type { BoardSnapshot, ColumnStatus, Instrument, WorkbenchRow } from "../types";
@@ -165,6 +166,21 @@ export async function runTick({
     const previous = await store.getBoard().catch(() => null);
     const rowMap = new Map<string, WorkbenchRow>();
     for (const row of previous?.board.rows ?? []) rowMap.set(row.id, row);
+    // A cold board (none yet, stale for an hour, or still carrying 12-05
+    // snapshot rows) gets one full pass over every group, session or not: the
+    // detail page always reads live data, so a frozen snapshot row under
+    // HARD_SIGNAL would contradict it forever.
+    const previousRows = previous?.board.rows ?? [];
+    const hasSnapshotRows = previousRows.some((row) => row.staleSnapshot);
+    const ageMs = previous ? now.getTime() - previous.savedAt : Number.POSITIVE_INFINITY;
+    const coldStart = !previous || ageMs > 60 * 60 * 1000 || hasSnapshotRows;
+    const previousMoment = new Date(now.getTime() - 6 * 60 * 1000);
+    // One tick after a session closes, scan it once more so the final closed
+    // bar is included (that is how a stop-out/target lands on the board).
+    const justClosed = (["futures", "a_share", "us"] as const).filter(
+      (group) => !groups.includes(group) && tickGroupIds(group, previousMoment, universe).length > 0,
+    );
+    const scanGroups = coldStart ? MARKET_GROUPS.map((group) => group.id) : [...groups, ...justClosed];
     // Design doc 9.4: re-check hard signals first, then candidates, then the
     // rest of the pool. Use the last board's columns, not the 12-05 snapshot.
     const columns: Record<string, ColumnStatus> = {};
@@ -173,13 +189,17 @@ export async function runTick({
     const scanFn: Scanner =
       scan ?? ((ids, list, deadlineMs) => runScanDetailed(now, ids, list, { deadlineMs, pageBars: undefined, columns }));
 
-    for (const group of groups) {
+    for (const group of scanGroups) {
       if (Date.now() - startedAt > totalBudgetMs) {
         errors.push(`${group} 这轮时间不够，留到下一轮`);
         partial = true;
         break;
       }
-      const ids = tickGroupIds(group, now, universe);
+      const ids = coldStart
+        ? universe.filter((item) => marketGroupOf(item) === group).map((item) => item.id)
+        : groups.includes(group)
+          ? tickGroupIds(group, now, universe)
+          : tickGroupIds(group, previousMoment, universe);
       if (ids.length === 0) continue;
       try {
         const payload = await scanFn(ids, universe, groupDeadlineMs);
@@ -199,7 +219,12 @@ export async function runTick({
     // A first tick after a quiet night only scans the open groups; the rest of
     // the board keeps its 12-05 snapshot row instead of vanishing.
     const rows = universe
-      .map((item) => rowMap.get(item.id) ?? snapshotRow(item.id) ?? placeholderRow(item))
+      .map((item) => {
+        const row = rowMap.get(item.id);
+        if (row) return row;
+        const snapshot = snapshotRow(item.id);
+        return snapshot ? { ...snapshot, staleSnapshot: true } : placeholderRow(item);
+      })
       .sort(
         (a, b) => rank[a.column] - rank[b.column] || (b.score ?? 0) - (a.score ?? 0) || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0),
       );
@@ -332,7 +357,7 @@ export async function runTick({
 
     const record: TickRecord = {
       ...base,
-      groups,
+      groups: scanGroups,
       scanned,
       hard: rows.filter((row) => row.column === "HARD_SIGNAL" || row.column === "ENTRY").length,
       hardSignals: hardSignals.length,
