@@ -247,31 +247,39 @@ export function channelConflicts(channel: Channel, side: Side): boolean {
 }
 
 /**
- * Doc 7.5 invalidates on a close beyond the sweep extreme. The stop sits just
- * outside that extreme, so a bar that trades through the stop has also broken
- * the setup even if it closes back inside (ETH 12-07 00:00 took out 1454.8 but
- * closed 1451.28, below the 1453.5 sweep high).
+ * Two distinct rules:
+ * - Doc 7.5: a close beyond the sweep extreme kills the setup. Only closed
+ *   bars count, so an unfinished bar cannot manufacture a signal or a death.
+ * - Stop: a trade through the stop kills it immediately, closed or not. A
+ *   intraday wick that touches the stop is a filled stop in real trading;
+ *   waiting for the close would leave a dead setup on the hard-signal board.
  */
 function invalidationReason(
-  bars: Bar[],
+  closed: Bar[],
+  allBars: Bar[],
   side: Side,
   extreme: number,
   signalTime: string,
   stop: number | undefined,
 ): "close" | "stop" | null {
-  const start = bars.findIndex((bar) => bar.time === signalTime);
+  const start = closed.findIndex((bar) => bar.time === signalTime);
   if (start < 0) return null;
-  let stopHit = false;
-  for (let i = start + 1; i < bars.length; i++) {
-    if (!bars[i].confirm) continue;
-    if (side === "long" && bars[i].close < extreme) return "close";
-    if (side === "short" && bars[i].close > extreme) return "close";
-    if (stop != null) {
-      if (side === "long" && bars[i].low <= stop) stopHit = true;
-      if (side === "short" && bars[i].high >= stop) stopHit = true;
+  for (let i = start + 1; i < closed.length; i++) {
+    if (side === "long" && closed[i].close < extreme) return "close";
+    if (side === "short" && closed[i].close > extreme) return "close";
+  }
+  if (stop != null) {
+    const signalIdx = allBars.findIndex((bar) => bar.time === signalTime && !bar.anomaly);
+    if (signalIdx >= 0) {
+      for (let i = signalIdx + 1; i < allBars.length; i++) {
+        const bar = allBars[i];
+        if (bar.anomaly) continue;
+        if (side === "long" && bar.low <= stop) return "stop";
+        if (side === "short" && bar.high >= stop) return "stop";
+      }
     }
   }
-  return stopHit ? "stop" : null;
+  return null;
 }
 
 function exhaustedAfter(bars: Bar[], side: Side, entry: number, signalTime: string, atrValue: number, cfg: ScanConfig): boolean {
@@ -527,7 +535,7 @@ export function scanTimeframe(
         setup.side === "long"
           ? `${tfLabel(tf)}收盘跌破 ${trimPrice(setup.sweepExtreme)}`
           : `${tfLabel(tf)}收盘升破 ${trimPrice(setup.sweepExtreme)}`;
-      const broken = invalidationReason(closed, setup.side, setup.sweepExtreme, setup.signalTime, stop);
+      const broken = invalidationReason(closed, bars, setup.side, setup.sweepExtreme, setup.signalTime, stop);
       if (broken) {
         setup.invalidated = true;
         setup.stopHit = broken === "stop";
