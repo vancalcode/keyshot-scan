@@ -365,3 +365,14 @@
 - 原因：`levelsFor` 只标 `sourceTf`（信号周期），没有记录成交 K 的周期和时间；`ChartLevels` 也没有 `entryTf`。
 - 修复：`Setup.entryTime` / `SignalSnapshot.entryTime` 记录成交 K 时间；`levelsFor` 在 ENTRY 栏追加 `kind="entry"` 标记（文本「入场 C/B/A」）并返回 `entryTf`；`chart-filter` 新增 `isTradeTimeframe()`——信号周期和入场周期两栏都画完整交易参数与入场标记，其他周期仍只画等点，并提示「信号 K 在 X 图，入场在 Y 图」。
 - 验证：XAU 现在 `levels.entryTf=15m`、标记含 `entry@2026-12-07 08:30:00 入场 C`；新增 analyze / chart-filter 用例；150/150 测试、tsc、eslint、build 全过。
+
+### 看板与详情页口径不一致（2026-12-08）
+
+- 现象：不锈钢看板在「硬信号」下，详情页是「观察 · 等高 13965 对侧流动性已兑现」。
+- 原因：看板那一行是 **12-05 冻结快照**（这台机器的 tick 从未扫到它），`snapshotRow` 兜底后没有任何标记；详情页是实时拉取，夜盘已经把对侧流动性兑现，按 `targetRealized` 降为观察。旧 tick 只在开市时扫组，收盘那一刻的最后一根 K 从未被扫到，快照行就一直留着。
+- 修复：
+  1. `WorkbenchRow.staleSnapshot` 标记快照兜底行，卡片显示「快照」；
+  2. tick 在「没有看板 / 看板超过 1 小时 / 仍含快照行」时做一次全组 cold scan；
+  3. 会话刚结束 6 分钟内补扫一次（finalize），让最后一根已收盘 K 进入看板；
+  4. 旧看板里没打标的快照行按内容识别（summary + lastLabel 与 snapshot 相同）并迁移。
+- 验证：不锈钢看板已从「硬信号（12-05 快照）」更新为「观察 · 等高 13965 对侧流动性已兑现」，与详情页一致；152/152 测试、tsc、eslint、build 全过。
