@@ -873,7 +873,7 @@ function Card({
         <p className={`mt-1.5 leading-5 ${strong ? "text-[13px] text-ink" : "text-[12.5px] text-ink/80"}`}>{row.summary}</p>
         {column === "ENTRY" && row.entryFirstAt ? (
           <p className="num mt-1.5 border-t border-line pt-1.5 text-[11px] leading-4 text-muted">
-            首次识别入场：{row.entryFirstAt}
+            扫描台检测到入场：{row.entryFirstAt}
           </p>
         ) : null}
         {strong && row.invalidate !== "—" ? (

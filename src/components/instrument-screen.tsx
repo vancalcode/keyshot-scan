@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ChartDesk } from "@/components/chart-desk";
-import { COLUMN_LABEL, columnTone, splitQuoteLabel, tfLabel } from "@/lib/format";
+import { columnTone, splitQuoteLabel, tfLabel, trimPrice } from "@/lib/format";
 import { marketGroupOf } from "@/lib/markets";
 import type { InstrumentPageData } from "@/lib/market/present";
-import type { ColumnStatus } from "@/lib/types";
+import type { SignalHistoryItem } from "@/lib/server/signal-history";
+import type { ColumnStatus, SignalOutcome } from "@/lib/types";
 import {
   FEED_RECHECK_MS,
   REFRESH_MS,
@@ -26,15 +27,103 @@ import { findInstrument } from "@/lib/watchlist";
 
 /** One plain sentence that turns the column into an instruction. */
 function columnHeadline(column: ColumnStatus, sideLabel: string): string {
-  if (column === "HARD_SIGNAL") return `已触发（${sideLabel}）· 等下一根收盘守住信号 K 收盘就入场`;
-  if (column === "ENTRY") return `已入场（${sideLabel}）· 入场/止损/目标已经给好，止损不随小周期入场点移动`;
+  if (column === "HARD_SIGNAL") return `信号已成立（${sideLabel}）· 等下一根收盘守住信号 K 收盘才算入场`;
+  if (column === "ENTRY") return `可入场（${sideLabel}）· 价位已给好，止损固定在信号 K 影线`;
   if (column === "CANDIDATE") return "还在准备 · 等清扫和收盘信号 K，未收盘不算";
-  if (column === "WATCH") return "先观望 · 结构还没坐实，或落在通道里不反做";
-  if (column === "NO_STRUCTURE") return "暂无格局 · 近端没有清晰的双等点";
-  return "缺数据 · 行情没拉到，不编价格";
+  if (column === "WATCH") return "先观望 · 结构还没坐实";
+  if (column === "NO_STRUCTURE") return "近端没有清晰的双等点";
+  return "这次没拉到行情，不编价格";
 }
 
-export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
+const OUTCOME_LABEL: Record<SignalOutcome, string> = {
+  stopped: "打到止损",
+  target: "目标达成",
+  invalidated: "结构作废",
+  broken: "真破位",
+  demoted: "降级回观察",
+};
+
+function historyOutcomeLabel(item: SignalHistoryItem): string {
+  if (item.status === "active") return "进行中";
+  return item.outcome ? OUTCOME_LABEL[item.outcome] : "已结束";
+}
+
+/**
+ * Entry/hard-signal numbers with the timeframe that owns each one spelled out.
+ * The signal K and its chart markers live on `sourceTf`; the fill is merely
+ * refined on a smaller frame, which is why a 5m chart shows no signal marker.
+ */
+function TradePlan({
+  signal,
+  sourceTf,
+}: {
+  signal: NonNullable<InstrumentPageData["live"]["signal"]>;
+  sourceTf?: import("@/lib/types").Timeframe;
+}) {
+  const signalTf = tfLabel(sourceTf ?? signal.eqTf);
+  const fillTf = signal.entryTf ? tfLabel(signal.entryTf) : null;
+  return (
+    <section className="rounded-xl border border-line bg-paper">
+      <h2 className="border-b border-line px-3.5 py-2.5 text-[12px] font-medium text-muted">交易参数</h2>
+      <dl className="divide-y divide-line-soft text-[13px]">
+        {signal.entryFirstAt ? (
+          <div className="px-3.5 py-2.5">
+            <dt className="text-[11px] text-muted">扫描台检测到入场 · 上海时间</dt>
+            <dd className="num mt-0.5 text-[15px] font-medium text-ink">{signal.entryFirstAt}</dd>
+            <dd className="mt-0.5 text-[11px] leading-4 text-muted">这是我们识别到入场的时间，不是信号 K 的收盘时间</dd>
+          </div>
+        ) : null}
+        <div className="px-3.5 py-2.5">
+          <dt className="text-[11px] text-muted">信号 K · {signalTf}</dt>
+          <dd className="num mt-0.5 leading-5">{signal.signalTime ?? "—"} 收盘</dd>
+          <dd className="mt-0.5 text-[11px] leading-4 text-muted">清扫与信号箭头画在这根周期的图上</dd>
+        </div>
+        {signal.entry != null ? (
+          <div className="px-3.5 py-2.5">
+            <dt className="text-[11px] text-muted">入场价</dt>
+            <dd className="num mt-0.5 text-[15px] font-medium text-ink">{trimPrice(signal.entry)}</dd>
+            <dd className="mt-0.5 text-[11px] leading-4 text-muted">
+              {signal.entryKind && fillTf ? `从 ${fillTf} 小周期找更好的成交点，不是新的信号` : "取确认 K 的收盘价"}
+            </dd>
+          </div>
+        ) : null}
+        {signal.stop != null ? (
+          <div className="px-3.5 py-2.5">
+            <dt className="text-[11px] text-muted">止损 · 固定在信号 K 影线</dt>
+            <dd className="num mt-0.5 text-[15px] font-medium text-down">{trimPrice(signal.stop)}</dd>
+            <dd className="mt-0.5 text-[11px] leading-4 text-muted">不随小周期入场点移动</dd>
+          </div>
+        ) : null}
+        {signal.targets.length > 0 ? (
+          <div className="px-3.5 py-2.5">
+            <dt className="text-[11px] text-muted">目标</dt>
+            <dd className="num mt-1 space-y-0.5 text-[13px] leading-5">
+              {signal.targets.map((target) => (
+                <div key={`${target.price}-${target.label}`}>
+                  {trimPrice(target.price)} <span className="text-[11px] text-muted">{target.label}</span>
+                </div>
+              ))}
+            </dd>
+          </div>
+        ) : null}
+        {signal.invalidate ? (
+          <div className="px-3.5 py-2.5">
+            <dt className="text-[11px] text-muted">作废条件</dt>
+            <dd className="mt-0.5 text-[12.5px] leading-5">{signal.invalidate}</dd>
+          </div>
+        ) : null}
+      </dl>
+    </section>
+  );
+}
+
+export function InstrumentScreen({
+  initial,
+  history = [],
+}: {
+  initial: InstrumentPageData;
+  history?: SignalHistoryItem[];
+}) {
   const [data, setData] = useState(initial);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -176,89 +265,69 @@ export function InstrumentScreen({ initial }: { initial: InstrumentPageData }) {
           sourceNote={data.live.sourceNote}
         />
         <aside className="space-y-3 lg:sticky lg:top-4 lg:self-start">
-          <section className="rounded-xl border border-line bg-paper">
-            <div className="flex items-center justify-between border-b border-line px-3.5 py-2.5">
-              <h2 className="text-[12px] font-medium text-muted">分栏判定</h2>
-              <span
-                className={`rounded-md px-1.5 py-0.5 text-[11px] ${
-                  data.live.agree ? "bg-down/10 text-down" : "bg-cand/10 text-cand"
-                }`}
-              >
-                {data.live.agree ? "一致" : "不一致"}
+          {/* 当前判定：一句话结论 + 这是什么时候算出来的 */}
+          <section className="rounded-xl border border-line bg-paper px-3.5 py-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-[12px] font-medium text-muted">当前判定 · {data.fetchedAt} 复算</h2>
+              <span className={`text-[15px] font-semibold ${columnTone(data.live.column)}`}>
+                {data.live.columnLabel}
+                {data.live.sideLabel !== "—" ? (
+                  <span className="ml-1 text-[13px] font-normal text-ink">{data.live.sideLabel}</span>
+                ) : null}
               </span>
             </div>
-            <div className="divide-y divide-line-soft">
-              <div className="px-3.5 py-2.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] text-muted">12-05 快照</span>
-                  <span className={`text-[13px] font-semibold ${columnTone(data.snapshot.column)}`}>
-                    {COLUMN_LABEL[data.snapshot.column]}
-                    <span className="ml-1.5 text-[12px] font-normal text-ink">{data.snapshot.sideLabel}</span>
-                  </span>
-                </div>
-                <p className="mt-1 text-[12px] leading-5 text-ink/80">{data.snapshot.summary}</p>
-                <p className="mt-0.5 text-[11px] text-muted">{data.snapshot.layer}</p>
-              </div>
-              <div className="px-3.5 py-2.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] text-muted">当前复算 · {data.fetchedAt}</span>
-                  <span className={`text-[13px] font-semibold ${columnTone(data.live.column)}`}>
-                    {data.live.columnLabel}
-                    <span className="ml-1.5 text-[12px] font-normal text-ink">{data.live.sideLabel}</span>
-                  </span>
-                </div>
-                <p className="mt-1 text-[12px] leading-5 text-ink/80">{data.live.summary}</p>
-                <p className="mt-0.5 text-[11px] text-muted">{data.live.layer}</p>
-                <p className="mt-1.5 text-[12px] font-medium leading-5 text-ink">{columnHeadline(data.live.column, data.live.sideLabel)}</p>
-              </div>
-            </div>
-            <p className="border-t border-line px-3.5 py-2 text-[11px] leading-4 text-muted">
-              {data.live.agree ? "和快照同一栏。" : "和快照不是同一栏。图上画的是这次 K 线算出来的位置。"}
+            <p className="mt-2 text-[13px] font-medium leading-5 text-ink">
+              {columnHeadline(data.live.column, data.live.sideLabel)}
             </p>
+            <p className="mt-1.5 text-[12px] leading-5 text-ink/80">{data.live.summary}</p>
             {data.live.warnings.length > 0 ? (
-              <p className="px-3.5 pb-2 text-[11px] text-nodata">{data.live.warnings.join("，")}</p>
+              <p className="mt-2 text-[11px] leading-4 text-nodata">{data.live.warnings.join("，")}</p>
             ) : null}
           </section>
 
-          <dl className="divide-y divide-line rounded-xl border border-line bg-paper text-[13px]">
-            <div className="px-3.5 py-2.5">
-              <dt className="text-[11px] text-muted">下一步</dt>
-              <dd className="mt-0.5 leading-5">{data.live.nextAction}</dd>
-            </div>
-            <div className="px-3.5 py-2.5">
-              <dt className="text-[11px] text-muted">作废条件</dt>
-              <dd className="mt-0.5 leading-5">
-                {data.live.column === "HARD_SIGNAL" || data.live.column === "ENTRY" ? data.live.invalidate : data.snapshot.invalidate}
-              </dd>
-            </div>
-            {data.live.column === "ENTRY" && data.live.signal?.entryFirstAt ? (
-              <div className="px-3.5 py-2.5">
-                <dt className="text-[11px] text-muted">首次识别入场</dt>
-                <dd className="num mt-0.5 leading-5">
-                  {data.live.signal.entryFirstAt} <span className="text-[11px] text-muted">上海 · 扫描台识别时间，不是信号 K 时间</span>
-                </dd>
-              </div>
-            ) : null}
-            {data.levels ? (
-              <div className="px-3.5 py-2.5">
-                <dt className="text-[11px] text-muted">
-                  图上要盯的位置{data.levels?.sourceTf ? `（${tfLabel(data.levels.sourceTf)}）` : ""}
-                </dt>
-                <dd className="mt-1 space-y-0.5">
-                  {data.levels.lines.map((line) => (
-                    <div key={`${line.kind}-${line.price}`} className="num text-[12.5px] leading-5">
-                      {line.title}
+          {/* 入场/硬信号：价位与时间，周期写清楚，不再让用户去别的周期找不存在的标注 */}
+          {data.live.signal ? (
+            <TradePlan signal={data.live.signal} sourceTf={data.levels?.sourceTf} />
+          ) : null}
+
+          {/* 曾经出现过、现在已经不在入场栏的信号 */}
+          {history.length > 0 ? (
+            <section className="rounded-xl border border-line bg-paper">
+              <h2 className="border-b border-line px-3.5 py-2.5 text-[12px] font-medium text-muted">
+                近期信号 · {history.length} 条
+              </h2>
+              <ol className="divide-y divide-line-soft">
+                {history.map((item) => (
+                  <li key={item.key} className="px-3.5 py-2.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[12px] font-medium text-ink">
+                        {item.side === "long" ? "多" : item.side === "short" ? "空" : "—"} · {item.layer}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-muted">
+                        {item.status === "active" ? "进行中" : `${item.closedAt ?? ""} ${historyOutcomeLabel(item)}`}
+                      </span>
                     </div>
-                  ))}
-                </dd>
-              </div>
-            ) : null}
-            <div className="px-3.5 py-2.5">
-              <dt className="text-[11px] text-muted">方向参考</dt>
-              <dd className="mt-0.5 text-[12.5px] leading-5">{data.live.biasNote}</dd>
-            </div>
-          </dl>
-          <p className="px-1 text-[11px] leading-5 text-muted">{data.habitNote}</p>
+                    {item.entryFirstAt ? (
+                      <p className="num mt-1 text-[11px] text-muted">检测到入场 {item.entryFirstAt}</p>
+                    ) : (
+                      <p className="num mt-1 text-[11px] text-muted">首次识别 {item.openedAt}</p>
+                    )}
+                    <div className="num mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-ink/80">
+                      {item.entry != null ? <span>入场 {trimPrice(item.entry)}</span> : null}
+                      {item.stop != null ? <span>止损 {trimPrice(item.stop)}</span> : null}
+                      {item.targets.slice(0, 1).map((target) => (
+                        <span key={target.price}>目标 {trimPrice(target.price)}</span>
+                      ))}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
+
+          {data.live.column !== "ENTRY" && data.live.column !== "HARD_SIGNAL" && data.live.nextAction ? (
+            <p className="px-1 text-[11px] leading-5 text-muted">{data.live.nextAction}</p>
+          ) : null}
           <p className="px-1 text-[11px] leading-5 text-muted">个人研究记录，不是下单指令。价格以你的交易终端为准。</p>
         </aside>
       </main>

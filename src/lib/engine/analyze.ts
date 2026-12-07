@@ -264,9 +264,9 @@ function summaryFor(
     const follow = setup.follow ? `。${setup.follow.note}` : "";
     const entry =
       column === "ENTRY" && setup.entry != null
-        ? `，${setup.entryKind ? `小周期 ${setup.entryTf}` : "确认K收盘"}入场 ${trimPrice(setup.entry)}`
+        ? `，入场 ${trimPrice(setup.entry)}${setup.entryKind && setup.entryTf ? `（${tfLabel(setup.entryTf)}取点）` : "（确认K收盘）"}`
         : "";
-    return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}${follow}${entry}`;
+    return `${eqName} ${members}。${shortTime(setup.signalTime)} ${tfLabel(setup.eqTf)}信号K 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}${follow}${entry}`;
   }
   if (setup.trueBreak && setup.sweepExtreme != null) {
     const base = `${eqName} ${trimPrice(setup.eqPrice)} 被刺到 ${trimPrice(setup.sweepExtreme)}，深度更像真破位`;

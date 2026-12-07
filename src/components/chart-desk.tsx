@@ -271,7 +271,7 @@ export function ChartDesk({
       )}
       {levels?.sourceTf && !isSourceTimeframe(levels, tf) ? (
         <p className="mt-2 text-[11px] leading-5 text-muted">
-          这里只画等点；入场/止损/目标是 {tfLabel(levels.sourceTf)} 的结构，切到 {tfLabel(levels.sourceTf)} 看完整标注。
+          当前是 {tfLabel(tf)} 图，这里只显示等点。信号 K、入场、止损、目标都在 {tfLabel(levels.sourceTf)} 图上——切到那一栏才看得到。
         </p>
       ) : null}
       <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-muted">

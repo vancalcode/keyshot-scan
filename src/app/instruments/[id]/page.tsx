@@ -4,6 +4,7 @@ import { InstrumentScreen } from "@/components/instrument-screen";
 import { loadInstrumentPage } from "@/lib/market/present";
 import { recordEntryPage, stampEntryPage } from "@/lib/server/entry-first";
 import { readCachedPage, writeCachedPage } from "@/lib/server/pages";
+import { loadSignalHistory } from "@/lib/server/signal-history";
 import { createStore } from "@/lib/server/store";
 import { findInstrument } from "@/lib/watchlist";
 
@@ -28,7 +29,8 @@ export default async function InstrumentPage({
   const cached = await readCachedPage(id, query.contract, store);
   if (cached) {
     await stampEntryPage(cached.page, store);
-    return <InstrumentScreen initial={cached.page} />;
+    const history = await loadSignalHistory(id, store, { skipKey: cached.page.live.signal?.key });
+    return <InstrumentScreen initial={cached.page} history={history} />;
   }
 
   const now = new Date();
@@ -36,5 +38,6 @@ export default async function InstrumentPage({
   if (!data) notFound();
   await recordEntryPage(data, store, now);
   await writeCachedPage(data, store);
-  return <InstrumentScreen initial={data} />;
+  const history = await loadSignalHistory(id, store, { skipKey: data.live.signal?.key });
+  return <InstrumentScreen initial={data} history={history} />;
 }
