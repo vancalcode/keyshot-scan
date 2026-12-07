@@ -36,7 +36,8 @@ describe("setup score", () => {
     const total = scoreSetup(setup(), DEFAULT_CONFIG);
     expect(total).toBeGreaterThanOrEqual(0);
     expect(total).toBeLessThanOrEqual(100);
-    const sum = parts.layer + parts.eq + parts.sweep + parts.signal + parts.xtf + parts.freshness + parts.rr;
+    const sum =
+      parts.layer + parts.eq + parts.sweep + parts.signal + parts.xtf + parts.freshness + parts.rr + parts.follow;
     expect(total).toBe(Math.round(sum));
   });
 
@@ -51,7 +52,7 @@ describe("setup score", () => {
   it("rewards cross-timeframe confirmation and freshness", () => {
     const confirmed = scoreSetup(setup({ xtfConfirmed: true }), DEFAULT_CONFIG);
     const native = scoreSetup(setup(), DEFAULT_CONFIG);
-    expect(confirmed - native).toBe(10);
+    expect(confirmed - native).toBeCloseTo(8.8, 0);
 
     const fresh = scoreSetup(setup({ ageBars: 0 }), DEFAULT_CONFIG);
     const stale = scoreSetup(setup({ ageBars: 80 }), DEFAULT_CONFIG);
@@ -67,8 +68,8 @@ describe("setup score", () => {
   it("scales the reward/risk component up to 3R", () => {
     const at2R = scoreParts(setup({ targets: [{ price: 105, label: "目标", kind: "opposite_liquidity" }] }), DEFAULT_CONFIG).rr;
     const at3R = scoreParts(setup({ targets: [{ price: 107, label: "目标", kind: "opposite_liquidity" }] }), DEFAULT_CONFIG).rr;
-    expect(at2R).toBeCloseTo(3.33, 1);
-    expect(at3R).toBeCloseTo(5, 1);
+    expect(at2R).toBeCloseTo(2.93, 1);
+    expect(at3R).toBeCloseTo(4.4, 1);
   });
 
   it("returns an all-zero breakdown when there is no setup", () => {

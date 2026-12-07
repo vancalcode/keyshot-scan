@@ -1,4 +1,5 @@
 import type { ScanConfig } from "../config";
+import { judgeFollow } from "./follow";
 import { atr, detectChannel, findSwings, type Channel } from "../indicators";
 import { tfLabel, trimPrice } from "../format";
 import type { Bar, EqualLevel, EqualSide, Setup, Side, SwingPoint, TargetLevel, Timeframe } from "../types";
@@ -535,6 +536,10 @@ export function scanTimeframe(
         setup.side === "long"
           ? `${tfLabel(tf)}收盘跌破 ${trimPrice(setup.sweepExtreme)}`
           : `${tfLabel(tf)}收盘升破 ${trimPrice(setup.sweepExtreme)}`;
+      // Follow-through is judged on closed bars of the signal's own timeframe.
+      // It only grades/promotes a live setup; an invalidated one keeps its
+      // dead state regardless of how the bars after the signal behaved.
+      setup.follow = judgeFollow(bars, signalIndex, setup.side, setup.signalOhlc, setup.sweepExtreme);
       const broken = invalidationReason(closed, bars, setup.side, setup.sweepExtreme, setup.signalTime, stop);
       if (broken) {
         setup.invalidated = true;

@@ -12,6 +12,7 @@ const KEYS = {
   mail: (day: string) => `ks:mail:${day}`,
   lock: (name: string) => `ks:lock:${name}`,
   journal: "ks:journal",
+  archive: "ks:archive",
 } as const;
 
 /** A signal that keeps re-appearing on the same bar should not re-send for weeks. */
@@ -21,6 +22,7 @@ const PAGES_TTL_SEC = 7 * 24 * 60 * 60;
 const TICK_TTL_SEC = 3 * 24 * 60 * 60;
 const MAIL_TTL_SEC = 2 * 24 * 60 * 60;
 const JOURNAL_TTL_SEC = 180 * 24 * 60 * 60;
+const ARCHIVE_TTL_SEC = 365 * 24 * 60 * 60;
 
 export interface StoredBoard {
   savedAt: number;
@@ -45,6 +47,7 @@ export interface TickRecord {
   newSignals: number;
   mailed: number;
   closed: number;
+  archived?: number;
   errors: string[];
   partial: boolean;
   durationMs: number;
@@ -75,6 +78,29 @@ export interface SignalRecord {
   note?: string;
 }
 
+/**
+ * A finished trade kept for review. Written once when every target is hit or
+ * the stop is taken; later行情 never changes a frozen archive record.
+ */
+export interface ArchiveRecord {
+  key: string;
+  id: string;
+  symbol: string;
+  contract: string;
+  side: string;
+  layer: string;
+  entry?: number;
+  stop?: number;
+  targets: { price: number; label: string }[];
+  signalTime?: string;
+  openedAt: string;
+  closedAt: string;
+  closedAtMs: number;
+  outcome: "target" | "stopped";
+  score: number;
+  note?: string;
+}
+
 export interface TickStore {
   readonly kind: "redis" | "memory";
   getWatchlist(): Promise<StoredWatchlist | null>;
@@ -92,6 +118,8 @@ export interface TickStore {
   releaseLock(name: string): Promise<void>;
   getJournal(): Promise<SignalRecord[]>;
   upsertJournal(record: SignalRecord): Promise<void>;
+  getArchive(): Promise<ArchiveRecord[]>;
+  addArchive(record: ArchiveRecord): Promise<void>;
 }
 
 /** Upstash returns parsed JSON for JSON-looking strings and strings otherwise. */
@@ -184,6 +212,20 @@ export function createUpstashStore(redis: Redis): TickStore {
       await redis.hset(KEYS.journal, { [record.key]: JSON.stringify(record) });
       await redis.expire(KEYS.journal, JOURNAL_TTL_SEC);
     },
+    async getArchive() {
+      const all = await redis.hgetall(KEYS.archive);
+      const records: ArchiveRecord[] = [];
+      for (const value of Object.values(all ?? {})) {
+        const record = decode<ArchiveRecord>(value);
+        if (record) records.push(record);
+      }
+      return records.sort((a, b) => b.closedAtMs - a.closedAtMs);
+    },
+    async addArchive(record) {
+      // hsetnx: a frozen snapshot is never overwritten by later行情.
+      await redis.hsetnx(KEYS.archive, record.key, JSON.stringify(record));
+      await redis.expire(KEYS.archive, ARCHIVE_TTL_SEC);
+    },
   };
 }
 
@@ -197,6 +239,7 @@ export function createMemoryStore(): TickStore {
   const mail = new Map<string, number>();
   const locks = new Map<string, number>();
   const journal = new Map<string, SignalRecord>();
+  const archive = new Map<string, ArchiveRecord>();
   return {
     kind: "memory",
     async getWatchlist() {
@@ -249,6 +292,12 @@ export function createMemoryStore(): TickStore {
     },
     async upsertJournal(record) {
       journal.set(record.key, record);
+    },
+    async getArchive() {
+      return [...archive.values()].sort((a, b) => b.closedAtMs - a.closedAtMs);
+    },
+    async addArchive(record) {
+      if (!archive.has(record.key)) archive.set(record.key, record);
     },
   };
 }

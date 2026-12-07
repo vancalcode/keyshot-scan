@@ -2,6 +2,7 @@
 
 export type ColumnStatus =
   | "HARD_SIGNAL"
+  | "ENTRY"
   | "CANDIDATE"
   | "WATCH"
   | "NO_STRUCTURE"
@@ -26,6 +27,8 @@ export interface ScoreParts {
   freshness: number;
   /** 0-5, reward/risk to the first target. */
   rr: number;
+  /** 0-12, follow-through after the signal candle (A > C > flat > none). */
+  follow: number;
 }
 
 export type Side = "long" | "short";
@@ -142,6 +145,8 @@ export interface Setup {
   invalidateText?: string;
   atr: number;
   ageBars?: number;
+  /** Follow-through state: A promotes to the entry board, others stay hard. */
+  follow?: import("./engine/follow").FollowState;
 }
 
 /**
@@ -165,6 +170,7 @@ export interface SignalSnapshot {
   targets: TargetLevel[];
   invalidate?: string;
   atr: number;
+  follow?: import("./engine/follow").FollowState;
 }
 
 export interface DirectionBias {

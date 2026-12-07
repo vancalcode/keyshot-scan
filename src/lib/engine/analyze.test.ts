@@ -79,14 +79,13 @@ describe("SS2701 regression", () => {
     expect(result.invalidate).toContain("13740");
     expect(result.primary?.entry).toBe(13790);
     expect(result.primary?.stop).toBeLessThan(13740);
-    expect(result.levels?.lines.some((line) => line.kind === "entry")).toBe(true);
-    expect(result.levels?.lines.some((line) => line.kind === "stop")).toBe(true);
+    // Hard signals only mark the equal level; trade levels belong to ENTRY.
+    expect(result.levels?.lines.some((line) => line.kind === "entry")).toBe(false);
+    expect(result.levels?.lines.some((line) => line.kind === "stop")).toBe(false);
+    expect(result.levels?.lines.some((line) => line.kind === "target")).toBe(false);
+    expect(result.tags.some((tag) => /跟随|墨迹/.test(tag))).toBe(true);
     expect(result.summary).toContain("11-30 10:00");
     expect(result.summary).toContain("12-04 22:00");
-    const targets = result.levels?.lines.filter((line) => line.kind === "target") ?? [];
-    expect(targets.length).toBeGreaterThan(0);
-    expect(targets.every((line) => line.price > 13840)).toBe(true);
-    expect(targets.some((line) => Math.abs(line.price - 13995) < 30 || line.price >= 13990)).toBe(true);
     expect(result.bias.direction).toBe("off");
     expect(result.bias.applied).toBe(false);
     expect(result.reference.direction).toBe("bull");

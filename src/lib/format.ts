@@ -17,6 +17,7 @@ export function tfLabel(tf: Timeframe): string {
 
 export const COLUMN_LABEL: Record<ColumnStatus, string> = {
   HARD_SIGNAL: "硬信号",
+  ENTRY: "入场",
   CANDIDATE: "候选",
   WATCH: "待观察",
   NO_STRUCTURE: "暂无格局",
@@ -24,6 +25,7 @@ export const COLUMN_LABEL: Record<ColumnStatus, string> = {
 };
 
 export const COLUMN_ORDER: ColumnStatus[] = [
+  "ENTRY",
   "HARD_SIGNAL",
   "CANDIDATE",
   "WATCH",
@@ -44,6 +46,7 @@ export const VENUE_LABEL: Record<Venue, string> = {
 };
 
 export function columnTone(column: ColumnStatus): string {
+  if (column === "ENTRY") return "text-up";
   if (column === "HARD_SIGNAL") return "text-up";
   if (column === "CANDIDATE") return "text-cand";
   if (column === "WATCH") return "text-watch";

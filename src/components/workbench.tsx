@@ -13,6 +13,7 @@ import {
   futuresGroupPlan,
   usSwapCaution,
 } from "@/lib/sessions";
+import type { ArchiveRecord } from "@/lib/server/store";
 import type { BoardSnapshot, ColumnStatus, Instrument, WorkbenchRow } from "@/lib/types";
 import {
   addToPatch,
@@ -140,7 +141,8 @@ export function Workbench({
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterId>("all");
   const [query, setQuery] = useState("");
-  const [mobileColumn, setMobileColumn] = useState<ColumnStatus>("HARD_SIGNAL");
+  const [mobileColumn, setMobileColumn] = useState<ColumnStatus>("ENTRY");
+  const [archive, setArchive] = useState<ArchiveRecord[]>([]);
   const [holdSnapshot, setHoldSnapshot] = useState(false);
   const [refreshedAt, setRefreshedAt] = useState<Partial<Record<MarketGroup, number>>>({});
   const [haltedUntil, setHaltedUntil] = useState<Partial<Record<MarketGroup, number>>>({});
@@ -325,6 +327,25 @@ export function Workbench({
     };
     // Boot once; later edits are pushed from commitPatch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Archive is a frozen review log, not part of the live scan. Load once on
+  // mount; it does not change when行情 moves.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/archive", { cache: "no-store" });
+        if (!response.ok || cancelled) return;
+        const payload = (await response.json()) as { entries?: ArchiveRecord[] };
+        if (!cancelled) setArchive(payload.entries ?? []);
+      } catch {
+        // Archive is optional; the board stays usable without it.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -573,7 +594,7 @@ export function Workbench({
           ))}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           {COLUMN_ORDER.map((column) => (
             <section
               key={column}
@@ -613,6 +634,35 @@ export function Workbench({
             </section>
           ))}
         </div>
+
+        <section className="mt-8 border-t border-line pt-4" aria-label="归档">
+          <header className="mb-2 flex items-baseline justify-between gap-2">
+            <h2 className="text-[13px] font-semibold text-muted">归档 · 已结束的交易</h2>
+            <span className="num text-[12px] text-muted">{archive.length}</span>
+          </header>
+          {archive.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-line/70 px-3 py-4 text-center text-[12px] leading-5 text-muted">
+              还没有已全部止盈或全部止损的入场信号
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+              {archive.map((item) => (
+                <article key={item.key} className="rounded-lg border border-line bg-paper px-3 py-2 text-[12px] leading-5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-medium">{item.symbol} · {item.contract}</span>
+                    <span className={item.outcome === "target" ? "text-up" : "text-nodata"}>
+                      {item.outcome === "target" ? "全部止盈" : "全部止损"}
+                    </span>
+                  </div>
+                  <div className="num text-muted">
+                    {item.side === "long" ? "多" : "空"} · 入场 {item.entry ?? "—"} · 止损 {item.stop ?? "—"}
+                  </div>
+                  <div className="text-muted">信号 {item.signalTime ?? "—"} · 结束 {item.closedAt}</div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
 
         <footer className="mt-10 border-t border-line pt-4 text-[12.5px] leading-6 text-muted">
           <p>硬规则不能关：至少两个较清晰的等高或等低、流动性清扫、信号 K 收盘确认；等点在通道里不反做。跨周期等点开着，日线 EMA20 方向过滤默认关闭。</p>
@@ -660,6 +710,7 @@ function FilterChip({
 }
 
 function emptyCopy(column: ColumnStatus): string {
+  if (column === "ENTRY") return "还没有信号被确认跟随";
   if (column === "HARD_SIGNAL") return "没有同时满足四条硬条件的标的";
   if (column === "CANDIDATE") return "等点已成，还没等到清扫";
   if (column === "NO_STRUCTURE") return "近期没有清晰的双等点";

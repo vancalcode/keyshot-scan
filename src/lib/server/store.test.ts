@@ -77,3 +77,31 @@ describe("instrument page cache", () => {
     expect(await readCachedPage(page.id, page.contract, store)).not.toBeNull();
   });
 });
+
+describe("archive snapshots", () => {
+  it("writes once and never changes a frozen record", async () => {
+    const store = createMemoryStore();
+    const base = {
+      key: "sig|one",
+      id: "fut.SS",
+      symbol: "不锈钢",
+      contract: "SS2701",
+      side: "long",
+      layer: "futures_60m",
+      entry: 13790,
+      stop: 13730,
+      targets: [{ price: 13995, label: "目标" }],
+      openedAt: "2026-12-07 10:00",
+      closedAt: "2026-12-07 11:00",
+      closedAtMs: 1000,
+      outcome: "target" as const,
+      score: 80,
+    };
+    await store.addArchive(base);
+    await store.addArchive({ ...base, entry: 1, outcome: "stopped", closedAtMs: 9999 });
+    const all = await store.getArchive();
+    expect(all).toHaveLength(1);
+    expect(all[0].entry).toBe(13790);
+    expect(all[0].outcome).toBe("target");
+  });
+});

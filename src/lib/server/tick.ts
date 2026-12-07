@@ -131,7 +131,10 @@ export async function runTick({
       errors,
     };
 
-    const signals = [...pages.values()].filter((page) => page.live.column === "HARD_SIGNAL" && page.live.signal);
+    const signals = [...pages.values()].filter(
+      (page) =>
+        (page.live.column === "HARD_SIGNAL" || page.live.column === "ENTRY") && page.live.signal,
+    );
     const signalKeys = signals.map((page) => page.live.signal?.key ?? "").filter(Boolean);
     let seen = new Set<string>();
     if (signalKeys.length > 0) {
@@ -165,7 +168,7 @@ export async function runTick({
     const closed: SignalRecord[] = [];
 
     for (const row of rows) {
-      if (row.column !== "HARD_SIGNAL" || !row.signalKey) continue;
+      if ((row.column !== "HARD_SIGNAL" && row.column !== "ENTRY") || !row.signalKey) continue;
       const key = row.signalKey;
       currentKeys.add(key);
       const existing = activeMap.get(key);
@@ -209,6 +212,31 @@ export async function runTick({
       };
       await store.upsertJournal(closedRecord).catch(() => {});
       closed.push(closedRecord);
+
+      // Archive only finished trades: stop taken or all targets realised.
+      // A frozen snapshot is written once (hsetnx) and never changed again.
+      if (closedRecord.outcome === "stopped" || closedRecord.outcome === "target") {
+        await store
+          .addArchive({
+            key: closedRecord.key,
+            id: closedRecord.id,
+            symbol: closedRecord.symbol,
+            contract: closedRecord.contract,
+            side: closedRecord.side,
+            layer: closedRecord.layer,
+            entry: closedRecord.entry,
+            stop: closedRecord.stop,
+            targets: closedRecord.targets,
+            signalTime: closedRecord.signalTime,
+            openedAt: closedRecord.openedAt,
+            closedAt: atLabel,
+            closedAtMs: now.getTime(),
+            outcome: closedRecord.outcome === "stopped" ? "stopped" : "target",
+            score: closedRecord.score,
+            note: closedRecord.note,
+          })
+          .catch(() => {});
+      }
     }
 
     if (closed.length > 0) {
@@ -223,10 +251,11 @@ export async function runTick({
       ...base,
       groups,
       scanned,
-      hard: rows.filter((row) => row.column === "HARD_SIGNAL").length,
+      hard: rows.filter((row) => row.column === "HARD_SIGNAL" || row.column === "ENTRY").length,
       newSignals: fresh.length,
       mailed,
       closed: closed.length,
+      archived: closed.filter((item) => item.outcome === "stopped" || item.outcome === "target").length,
       errors,
       partial,
       durationMs: Date.now() - startedAt,

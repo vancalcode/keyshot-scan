@@ -33,11 +33,12 @@ import {
 } from "./feed";
 
 const COLUMN_RANK: Record<ColumnStatus, number> = {
-  HARD_SIGNAL: 0,
-  CANDIDATE: 1,
-  WATCH: 2,
-  NO_STRUCTURE: 3,
-  NO_DATA: 4,
+  ENTRY: 0,
+  HARD_SIGNAL: 1,
+  CANDIDATE: 2,
+  WATCH: 3,
+  NO_STRUCTURE: 4,
+  NO_DATA: 5,
 };
 
 /** Bars kept per timeframe in the page payload. 280 was the old live-only slice. */
@@ -54,7 +55,11 @@ export function signalSnapshotOf(
   analysis: AnalyzeResult,
 ): SignalSnapshot | null {
   const primary = analysis.primary;
-  if (analysis.column !== "HARD_SIGNAL" || !primary || !primary.signalTime) return null;
+  if (
+    analysis.column !== "HARD_SIGNAL" &&
+    analysis.column !== "ENTRY"
+  ) return null;
+  if (!primary || !primary.signalTime) return null;
   return {
     key: [instrument.id, contract, primary.layer, primary.side, primary.eqPrice.toFixed(6), primary.signalTime].join("|"),
     layer: primary.layer,
@@ -72,6 +77,7 @@ export function signalSnapshotOf(
     targets: primary.targets,
     invalidate: primary.invalidateText,
     atr: primary.atr,
+    follow: primary.follow,
   };
 }
 
@@ -85,7 +91,7 @@ export function analysisToRow(
   const signal = signalSnapshotOf(instrument, contract, analysis);
   const primary = analysis.primary;
   const outcome: SignalOutcome | undefined =
-    analysis.column === "HARD_SIGNAL"
+    analysis.column === "HARD_SIGNAL" || analysis.column === "ENTRY"
       ? undefined
       : primary?.invalidated && primary.stopHit
         ? "stopped"

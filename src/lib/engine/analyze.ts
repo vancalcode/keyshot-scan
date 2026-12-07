@@ -160,7 +160,9 @@ function levelsFor(setup: Setup | null, column: ColumnStatus): ChartLevels | nul
     kind: "eq",
   }));
   const lines: PriceLine[] = [];
-  if (column === "HARD_SIGNAL" && setup.entry != null && setup.stop != null && !setup.invalidated) {
+  // Hard signals only mark the equal level. Trade levels (entry/stop/target)
+  // belong to the ENTRY board, after follow-through is confirmed.
+  if (column === "ENTRY" && setup.entry != null && setup.stop != null && !setup.invalidated) {
     lines.push({
       price: setup.eqPrice,
       title: `${setup.side === "long" ? "等低" : "等高"} ${trimPrice(setup.eqPrice)}`,
@@ -210,9 +212,15 @@ function summaryFor(
     .slice(-3)
     .map((member) => `${trimPrice(member.price)}（${shortTime(member.time)}）`)
     .join("、");
-  if (column === "HARD_SIGNAL" && setup.signalOhlc && setup.sweepExtreme != null && setup.signalTime) {
+  if (
+    (column === "HARD_SIGNAL" || column === "ENTRY") &&
+    setup.signalOhlc &&
+    setup.sweepExtreme != null &&
+    setup.signalTime
+  ) {
     const confirmed = setup.xtfConfirmed ? "，更大周期对照也对得上" : "";
-    return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}`;
+    const follow = setup.follow ? `。${setup.follow.note}` : "";
+    return `${eqName} ${members}。${shortTime(setup.signalTime)} 刺至 ${trimPrice(setup.sweepExtreme)} 后收 ${trimPrice(setup.signalOhlc[3])}${confirmed}${follow}`;
   }
   if (setup.trueBreak && setup.sweepExtreme != null) {
     const base = `${eqName} ${trimPrice(setup.eqPrice)} 被刺到 ${trimPrice(setup.sweepExtreme)}，深度更像真破位`;
@@ -247,6 +255,13 @@ function summaryFor(
 }
 
 function nextFor(column: ColumnStatus, instrument: Instrument): string {
+  if (column === "ENTRY") {
+    if (instrument.kind === "a_share") {
+      const board = instrument.board ?? "主板";
+      return `小级别找入场；T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效`;
+    }
+    return "跟随已确认，小级别找入场点；收盘打掉清扫极值就作废";
+  }
   if (column === "HARD_SIGNAL") {
     if (instrument.kind === "a_share") {
       const board = instrument.board ?? "主板";
@@ -436,9 +451,17 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
 
   let column: ColumnStatus = "NO_STRUCTURE";
   let primary: Setup | null = null;
-  if (hard.length > 0) {
+  // A "hard" setup graduates to the entry board once a later closed bar breaks
+  // the signal candle's high/low. Everything else that is hard stays on the
+  // hard board, graded by its follow-through state.
+  const entry = hard.filter((setup) => setup.follow?.kind === "A");
+  const hardOnly = hard.filter((setup) => setup.follow?.kind !== "A");
+  if (entry.length > 0) {
+    column = "ENTRY";
+    primary = best(entry);
+  } else if (hardOnly.length > 0) {
     column = "HARD_SIGNAL";
-    primary = best(hard);
+    primary = best(hardOnly);
   } else if (capped.length > 0) {
     column = capped.some((setup) => setup.capColumn === "CANDIDATE") ? "CANDIDATE" : "WATCH";
     primary = best(capped.filter((setup) => setup.capColumn === column).concat(column === "CANDIDATE" ? [] : capped));
@@ -499,6 +522,10 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   }
 
   const tags: string[] = [];
+  if (column === "ENTRY" && primary?.follow) tags.push(primary.follow.note);
+  if (column === "HARD_SIGNAL" && primary?.follow) {
+    tags.push(primary.follow.kind === "none" ? "等跟随·暂无入场" : primary.follow.note);
+  }
   if (!cfg.biasFilterEnabled) tags.push("方向过滤关");
   if (primary?.xtfConfirmed) tags.push("跨周期对照");
   if (primary?.eqDiscovery === "xtf_map") tags.push("跨周期等点");
@@ -527,7 +554,12 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   return {
     column,
     summary: summaryFor(column, primary, singleSwing, newExtreme),
-    invalidate: primary?.invalidateText && column === "HARD_SIGNAL" ? primary.invalidateText : column === "HARD_SIGNAL" ? "—" : "还不是硬信号，没有作废位",
+    invalidate:
+      primary?.invalidateText && (column === "HARD_SIGNAL" || column === "ENTRY")
+        ? primary.invalidateText
+        : column === "HARD_SIGNAL" || column === "ENTRY"
+          ? "—"
+          : "还不是硬信号，没有作废位",
     nextAction: nextFor(column, input.instrument),
     side: primary?.side ?? null,
     sideLabel: sideWord(primary?.side ?? null),
