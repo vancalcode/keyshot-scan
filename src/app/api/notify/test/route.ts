@@ -21,7 +21,9 @@ export async function GET(request: Request) {
     const settings = await createStore()
       .getNotifySettings()
       .catch(() => null);
-    const webhook = settings ? resolveWebhook(settings) : process.env.WECOM_WEBHOOK_URL?.trim() ?? "";
+    const webhook = settings
+      ? resolveWebhook(settings)
+      : process.env.WECOM_WEBHOOK_URL?.trim() || process.env.WECOM_WEBHOOK?.trim() || "";
     if (!webhook) return Response.json({ ok: false, error: "没有配置企业微信 webhook" }, { status: 502 });
     const result = await sendWecomMessage(
       "## 流动性扫描台 · 测试\n> 收到这条说明企业微信机器人配置好了。",

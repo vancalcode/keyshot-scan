@@ -60,7 +60,16 @@ export function sanitizeNotificationSettings(raw: unknown): NotificationSettings
 
 /** env is a fallback: pasting a webhook in the panel overrides it. */
 export function resolveWebhook(settings: NotificationSettings): string {
-  return settings.wecomWebhook.trim() || process.env.WECOM_WEBHOOK_URL?.trim() || "";
+  // Accept both names: the local .env.local files use WECOM_WEBHOOK, while the
+  // first version of this code only read WECOM_WEBHOOK_URL.
+  const env =
+    process.env.WECOM_WEBHOOK_URL?.trim() || process.env.WECOM_WEBHOOK?.trim() || "";
+  return settings.wecomWebhook.trim() || env;
+}
+
+/** True when a webhook is configured in the panel or either env name. */
+export function envWebhookConfigured(): boolean {
+  return Boolean(process.env.WECOM_WEBHOOK_URL?.trim() || process.env.WECOM_WEBHOOK?.trim());
 }
 
 /** The webhook carries a secret key; never echo it in full to the browser. */

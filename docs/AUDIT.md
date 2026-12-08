@@ -387,4 +387,4 @@
   2. 邮件计数改成「成功发出才 +1」，上限判断先读再发（新增 `getMailCount`）；
   3. 提醒失败时不再把信号标记成已发，配好 webhook 后下一轮会补发；
   4. `GET /api/notify/test?channel=wecom` 可发一条测试消息（Bearer `CRON_SECRET`）。
-- 配置方式：设置 → 企业微信机器人 webhook，粘贴 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 保存；或在服务器设 `WECOM_WEBHOOK_URL`。
+- 配置方式：设置 → 企业微信机器人 webhook，粘贴 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 保存；或在服务器设 `WECOM_WEBHOOK`（旧名 `WECOM_WEBHOOK_URL` 也认，本地 `.env.local` 用的就是前者）。

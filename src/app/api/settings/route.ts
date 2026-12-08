@@ -1,6 +1,7 @@
 import { mailConfigured } from "@/lib/server/mail";
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
+  envWebhookConfigured,
   maskWebhook,
   resolveWebhook,
   sanitizeNotificationSettings,
@@ -18,7 +19,7 @@ function view(settings: NotificationSettings) {
     wecomWebhook: maskWebhook(settings.wecomWebhook),
     emailConfigured: mailConfigured(),
     wecomConfigured: Boolean(resolveWebhook(settings)),
-    envWebhookConfigured: Boolean(process.env.WECOM_WEBHOOK_URL?.trim()),
+    envWebhookConfigured: envWebhookConfigured(),
   };
 }
 

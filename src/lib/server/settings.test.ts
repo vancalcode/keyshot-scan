@@ -12,6 +12,7 @@ const HOOK = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abcdef123456"
 
 afterEach(() => {
   delete process.env.WECOM_WEBHOOK_URL;
+  delete process.env.WECOM_WEBHOOK;
 });
 
 describe("notification settings", () => {
@@ -62,5 +63,11 @@ describe("notification settings", () => {
     process.env.WECOM_WEBHOOK_URL = HOOK;
     expect(resolveWebhook({ email: true, wecom: true, wecomWebhook: "" })).toBe(HOOK);
     expect(resolveWebhook({ email: true, wecom: true, wecomWebhook: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=override" })).toContain("override");
+  });
+
+  it("also reads the legacy WECOM_WEBHOOK name used by local env files", () => {
+    delete process.env.WECOM_WEBHOOK_URL;
+    process.env.WECOM_WEBHOOK = HOOK;
+    expect(resolveWebhook({ email: true, wecom: true, wecomWebhook: "" })).toBe(HOOK);
   });
 });
