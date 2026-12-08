@@ -12,6 +12,8 @@ interface SettingsView {
   emailConfigured: boolean;
   wecomConfigured: boolean;
   envWebhookConfigured: boolean;
+  /** redis/file persist across restarts; memory does not. */
+  store?: "redis" | "memory" | "file";
 }
 
 interface Draft {
@@ -33,7 +35,9 @@ function draftOf(payload: SettingsView): Draft {
 
 export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [config, setConfig] = useState<Pick<SettingsView, "emailConfigured" | "wecomConfigured" | "envWebhookConfigured">>({
+  const [config, setConfig] = useState<
+    Pick<SettingsView, "emailConfigured" | "wecomConfigured" | "envWebhookConfigured" | "store">
+  >({
     emailConfigured: false,
     wecomConfigured: false,
     envWebhookConfigured: false,
@@ -56,6 +60,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
             emailConfigured: payload.emailConfigured,
             wecomConfigured: payload.wecomConfigured,
             envWebhookConfigured: payload.envWebhookConfigured,
+            store: payload.store,
           });
         }
       } catch (err) {
@@ -93,6 +98,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           emailConfigured: payload.emailConfigured,
           wecomConfigured: payload.wecomConfigured,
           envWebhookConfigured: payload.envWebhookConfigured,
+          store: payload.store,
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : "设置没有保存");
@@ -128,6 +134,14 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
           <p className="py-6 text-center text-[13px] text-muted">{error ?? "正在读取设置…"}</p>
         ) : (
           <div className="mt-4 space-y-5">
+            {config.store === "memory" ? (
+              <p className="rounded-lg border border-cand/40 bg-cand/5 px-3 py-2 text-[11px] leading-4 text-cand">
+                当前实例用内存存储：刷新页面没问题，但重启服务或重新部署后，这里保存的 webhook 和开关会丢。
+                生产环境请配 Upstash，或把 webhook 写进服务器环境变量 WECOM_WEBHOOK。
+              </p>
+            ) : config.store === "file" ? (
+              <p className="text-[11px] leading-4 text-muted">设置已落盘到本机 .data/store.json，刷新或重启不会丢。</p>
+            ) : null}
             <div>
               <h3 className="mb-2 text-[12px] font-semibold tracking-wide text-muted">通知</h3>
               <div className="divide-y divide-line-soft rounded-lg border border-line bg-paper">

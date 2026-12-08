@@ -13,13 +13,15 @@ import { createStore } from "@/lib/server/store";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function view(settings: NotificationSettings) {
+function view(settings: NotificationSettings, storeKind: "redis" | "memory" | "file") {
   return {
     ...settings,
     wecomWebhook: maskWebhook(settings.wecomWebhook),
     emailConfigured: mailConfigured(),
     wecomConfigured: Boolean(resolveWebhook(settings)),
     envWebhookConfigured: envWebhookConfigured(),
+    // Tell the panel whether a save survives a restart/redeploy.
+    store: storeKind,
   };
 }
 
@@ -27,7 +29,7 @@ function view(settings: NotificationSettings) {
 export async function GET() {
   const store = createStore();
   const settings = await store.getNotifySettings().catch(() => ({ ...DEFAULT_NOTIFICATION_SETTINGS }));
-  return Response.json(view(settings));
+  return Response.json(view(settings, store.kind));
 }
 
 export async function PUT(request: Request) {
@@ -51,5 +53,5 @@ export async function PUT(request: Request) {
     const message = error instanceof Error ? error.message : "设置没有保存";
     return Response.json({ error: message }, { status: 503 });
   }
-  return Response.json(view(stored));
+  return Response.json(view(stored, store.kind));
 }

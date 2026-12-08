@@ -399,3 +399,11 @@
   不再误报「到了上限」。
 
 验证：153/153 测试、tsc、eslint 通过；重启后两轮定时任务均正常返回 200。
+
+### 通知设置为什么会“丢”（2026-12-08）
+
+- 现象：面板里保存过企业微信 webhook，后来刷新/重启/重新部署又变回空。
+- 原因：本地文件存储 `KS_STORE_FILE` 是 **2026-12-08 01:02（8a0abe3）** 才加的；在那之前 `createStore()` 没有 Redis 就退回**进程内存**，保存只在当前进程有效，重启即丢。线上如果没配 Upstash，同样每次冷启动/重新部署都会丢。
+- 现状：本地文件存储已验证——PUT 保存 webhook 后落盘到 `.data/store.json`，重启后 `GET /api/settings` 仍返回已配置。
+- 改进：`/api/settings` 返回 `store`（redis/file/memory），设置面板据此提示——memory 时明确警告「重启/重新部署会丢，请配 Upstash 或 WECOM_WEBHOOK」；file 时提示「已落盘」。
+- 推荐做法：webhook 这种一次性的密钥写进环境变量 `WECOM_WEBHOOK`（本地 `.env.local`、线上 Vercel 加密变量），不要写进代码；面板保存适合已配 Upstash 的线上实例。
