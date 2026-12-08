@@ -376,3 +376,15 @@
   3. 会话刚结束 6 分钟内补扫一次（finalize），让最后一根已收盘 K 进入看板；
   4. 旧看板里没打标的快照行按内容识别（summary + lastLabel 与 snapshot 相同）并迁移。
 - 验证：不锈钢看板已从「硬信号（12-05 快照）」更新为「观察 · 等高 13965 对侧流动性已兑现」，与详情页一致；152/152 测试、tsc、eslint、build 全过。
+
+### 入场提醒为什么没发企业微信（2026-12-08）
+
+- 现象：品种进了【入场】栏，但企业微信没收到。
+- 排查（本地 3000 实例）：`notifySettings = { wecom: true, wecomWebhook: "" }`，`.env.local` 没有 `WECOM_WEBHOOK_URL` → `resolveWebhook()` 返回空，tick 的 `if (settings.wecom && webhook)` 直接跳过，`notified: 0` 且不写错误，所以面板上看不出原因。
+- 同时发现：邮件日计数被「尝试次数」撑到 **124/40**（`incrMailCount` 在判断上限之前就 +1），当天后续邮件全被上限挡掉；本地也没配 SMTP。
+- 修复：
+  1. tick 在「开关打开但没配 webhook / 没配 SMTP」时写入明确错误（如 `企业微信没发：没有配置 webhook`）；
+  2. 邮件计数改成「成功发出才 +1」，上限判断先读再发（新增 `getMailCount`）；
+  3. 提醒失败时不再把信号标记成已发，配好 webhook 后下一轮会补发；
+  4. `GET /api/notify/test?channel=wecom` 可发一条测试消息（Bearer `CRON_SECRET`）。
+- 配置方式：设置 → 企业微信机器人 webhook，粘贴 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 保存；或在服务器设 `WECOM_WEBHOOK_URL`。

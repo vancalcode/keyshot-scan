@@ -147,6 +147,26 @@ describe("entry notifications", () => {
     expect(wecom).toHaveBeenCalledTimes(1);
   });
 
+  it("reports a missing webhook instead of silently skipping, then sends once configured", async () => {
+    const store = createMemoryStore();
+    await store.setNotifySettings({ email: false, wecom: true, wecomWebhook: "" });
+    const { row, page } = ssConfirmedMaterialized();
+    const wecom = vi.fn(async () => ({ ok: true }));
+    const scan = async () => payloadOf(page, row);
+
+    const first = await runTick({ now: MONDAY_MORNING, store, scan, mailer: vi.fn(), wecomNotifier: wecom });
+    expect(first.notified).toBe(0);
+    expect(first.errors.join(" ")).toContain("没有配置 webhook");
+    expect(wecom).not.toHaveBeenCalled();
+
+    // The signal is not stamped as notified, so configuring the webhook later
+    // still delivers this entry instead of dropping it.
+    await store.setNotifySettings({ email: false, wecom: true, wecomWebhook: HOOK });
+    const second = await runTick({ now: MONDAY_MORNING, store, scan, mailer: vi.fn(), wecomNotifier: wecom });
+    expect(second.notified).toBe(1);
+    expect(wecom).toHaveBeenCalledTimes(1);
+  });
+
   it("notifies a hard signal once, then again when it becomes an entry", async () => {
     const store = createMemoryStore();
     await store.setNotifySettings({ email: false, wecom: true, wecomWebhook: HOOK });

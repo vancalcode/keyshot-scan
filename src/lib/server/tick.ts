@@ -87,9 +87,11 @@ async function notifyStage(
   const freshKeys = fresh.map((page) => page.live.signal?.key ?? "").filter(Boolean);
   if (settings.email) {
     const day = shanghaiToday(now).replace(/-/g, "");
-    const count = await store.incrMailCount(day).catch(() => 0);
-    if (count > mailMaxPerDay()) {
-      errors.push(`今天的邮件数到了上限（${mailMaxPerDay()}），这条${kind}没有发`);
+    // The daily cap counts mails actually sent, not attempts: a failed SMTP
+    // attempt used to burn the quota and left 124/40 by the evening.
+    const count = await store.getMailCount(day).catch(() => 0);
+    if (count >= mailMaxPerDay()) {
+      errors.push(`今天已发 ${count} 封，到了上限（${mailMaxPerDay()}），这条${kind}没有发`);
     } else {
       const mail = await mailer(fresh, now, kind).catch((error) => ({
         ok: false,
@@ -98,21 +100,26 @@ async function notifyStage(
       if (mail.ok) {
         result.mailed = fresh.length;
         sent.push(true);
+        await store.incrMailCount(day).catch(() => {});
       } else {
         errors.push(`${kind}邮件没发出去：${mail.error ?? "未知原因"}`);
       }
     }
   }
-  if (settings.wecom && webhook) {
-    const push = await wecomNotifier(fresh, now, webhook, kind).catch((error) => ({
-      ok: false,
-      error: errorText(error, "企业微信通知失败"),
-    }));
-    if (push.ok) {
-      result.notified = fresh.length;
-      sent.push(true);
+  if (settings.wecom) {
+    if (!webhook) {
+      errors.push(`${kind}企业微信没发：没有配置 webhook`);
     } else {
-      errors.push(`${kind}企业微信通知没发出去：${push.error ?? "未知原因"}`);
+      const push = await wecomNotifier(fresh, now, webhook, kind).catch((error) => ({
+        ok: false,
+        error: errorText(error, "企业微信通知失败"),
+      }));
+      if (push.ok) {
+        result.notified = fresh.length;
+        sent.push(true);
+      } else {
+        errors.push(`${kind}企业微信通知没发出去：${push.error ?? "未知原因"}`);
+      }
     }
   }
   if (sent.some(Boolean)) {

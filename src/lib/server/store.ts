@@ -132,6 +132,8 @@ export interface TickStore {
   getTick(): Promise<TickRecord | null>;
   setTick(record: TickRecord): Promise<void>;
   incrMailCount(day: string): Promise<number>;
+  /** Number of mails already sent today; the cap counts sends, not attempts. */
+  getMailCount(day: string): Promise<number>;
   acquireLock(name: string, ttlSec: number): Promise<boolean>;
   releaseLock(name: string): Promise<void>;
   getJournal(): Promise<SignalRecord[]>;
@@ -214,6 +216,10 @@ export function createUpstashStore(redis: Redis): TickStore {
       const count = await redis.incr(key);
       if (count === 1) await redis.expire(key, MAIL_TTL_SEC);
       return count;
+    },
+    async getMailCount(day) {
+      const value = await redis.get<number>(KEYS.mail(day));
+      return typeof value === "number" ? value : Number(value ?? 0);
     },
     async acquireLock(name, ttlSec) {
       const result = await redis.set(KEYS.lock(name), "1", { nx: true, ex: ttlSec });
@@ -359,6 +365,9 @@ function memoryStoreFrom(state: StoreState): TickStore {
       const next = (state.mail.get(day) ?? 0) + 1;
       state.mail.set(day, next);
       return next;
+    },
+    async getMailCount(day) {
+      return state.mail.get(day) ?? 0;
     },
     async acquireLock(name, ttlSec) {
       const until = state.locks.get(name) ?? 0;
@@ -524,6 +533,9 @@ export function createFileStore(file: string): TickStore {
         st.mail.set(day, count);
       });
       return count;
+    },
+    async getMailCount(day) {
+      return state.mail.get(day) ?? 0;
     },
     async acquireLock(name, ttlSec) {
       const now = Date.now();
