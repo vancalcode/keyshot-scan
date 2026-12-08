@@ -58,6 +58,7 @@ const header = [
   "# 本机运行 keyshot 扫描台的环境变量。由 npm run setup:local 生成。",
   "# SMTP_PASS 是 163 的「客户端授权码」，不是登录密码。",
   "# WECOM_WEBHOOK 填企业微信群机器人的 https://qyapi.weixin.qq.com/... 完整地址。",
+  "# 服务端也兼容 WECOM_WEBHOOK_URL（两者都填时优先后者）。",
   "",
 ].join("\n");
 

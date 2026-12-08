@@ -199,7 +199,7 @@ export function SettingsPanel({ open, onClose }: { open: boolean; onClose: () =>
                   {saving ? "保存中…" : "保存 webhook"}
                 </button>
                 {config.envWebhookConfigured ? (
-                  <span className="text-[11px] text-muted">留空即用服务器的 WECOM_WEBHOOK_URL</span>
+                  <span className="text-[11px] text-muted">留空即用服务器的 WECOM_WEBHOOK（也支持 WECOM_WEBHOOK_URL）</span>
                 ) : null}
               </div>
               <p className="mt-2 text-[11px] leading-5 text-muted">只接受 qyapi.weixin.qq.com 的群机器人地址；已保存的 key 以掩码显示，留空表示沿用已保存的值。</p>

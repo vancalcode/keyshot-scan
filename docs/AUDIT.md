@@ -305,7 +305,7 @@
 | 改动 | 位置 | 处理 |
 |---|---|---|
 | 通知时机 | `server/tick.ts` | 从"新硬信号"改为"首次进入 ENTRY"；去重键 `entry:<signalKey>`，与历史原始键一起落 `markSignals`，同一根信号 K 的首次入场只提醒一次。硬信号栏、候选、确认失败都不发。 |
-| 企业微信 | `server/wecom.ts` | 群机器人 webhook，markdown 消息含等点 / 清扫 / 信号 K / 入场 / 止损 / 目标 / 作废 / 首次识别时间 / 链接；校验域名与 key，检查 `errcode`，4096 字节截断。地址可在设置面板填，兜底 `WECOM_WEBHOOK_URL`。 |
+| 企业微信 | `server/wecom.ts` | 群机器人 webhook，markdown 消息含等点 / 清扫 / 信号 K / 入场 / 止损 / 目标 / 作废 / 首次识别时间 / 链接；校验域名与 key，检查 `errcode`，4096 字节截断。地址可在设置面板填，兜底 `WECOM_WEBHOOK` / `WECOM_WEBHOOK_URL`。 |
 | 通知开关 | `server/settings.ts`、`app/api/settings/route.ts`、`components/settings-panel.tsx` | 开关与 webhook 存服务端（Redis/内存 store），后台 tick 直接读；webhook 只回显掩码，回传掩码视为"沿用已保存值"。邮件开关同时控制「信号结束」邮件。 |
 | 首次识别入场时间 | `server/entry-first.ts`、`server/store.ts` | 独立存储 `ks:entry-first`，`hsetnx` 保证先写为准；浏览器 `/api/scan`、后台 tick、品种页首次拉到 ENTRY 都会记；入场卡片与详情页面板展示，邮件/企微正文也带上。 |
 | 详情页文案 | `components/instrument-screen.tsx` | 补 ENTRY 栏的 headline（原来落到"缺数据"），作废条件在 ENTRY 时也取实时值。 |
@@ -380,7 +380,7 @@
 ### 入场提醒为什么没发企业微信（2026-12-08）
 
 - 现象：品种进了【入场】栏，但企业微信没收到。
-- 排查（本地 3000 实例）：`notifySettings = { wecom: true, wecomWebhook: "" }`，`.env.local` 没有 `WECOM_WEBHOOK_URL` → `resolveWebhook()` 返回空，tick 的 `if (settings.wecom && webhook)` 直接跳过，`notified: 0` 且不写错误，所以面板上看不出原因。
+- 排查（本地 3000 实例）：`notifySettings = { wecom: true, wecomWebhook: "" }`，`.env.local` 没有可用的 webhook → `resolveWebhook()` 返回空，tick 的 `if (settings.wecom && webhook)` 直接跳过，`notified: 0` 且不写错误，所以面板上看不出原因。
 - 同时发现：邮件日计数被「尝试次数」撑到 **124/40**（`incrMailCount` 在判断上限之前就 +1），当天后续邮件全被上限挡掉；本地也没配 SMTP。
 - 修复：
   1. tick 在「开关打开但没配 webhook / 没配 SMTP」时写入明确错误（如 `企业微信没发：没有配置 webhook`）；
@@ -388,3 +388,14 @@
   3. 提醒失败时不再把信号标记成已发，配好 webhook 后下一轮会补发；
   4. `GET /api/notify/test?channel=wecom` 可发一条测试消息（Bearer `CRON_SECRET`）。
 - 配置方式：设置 → 企业微信机器人 webhook，粘贴 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 保存；或在服务器设 `WECOM_WEBHOOK`（旧名 `WECOM_WEBHOOK_URL` 也认，本地 `.env.local` 用的就是前者）。
+
+## 8.17 本机常驻：通知配置的两处暗坑
+
+- `scripts/setup-local.mjs` 写入 `WECOM_WEBHOOK`，但第一版服务端只读 `WECOM_WEBHOOK_URL`，
+  本机 `.env.local` 填了也不生效。现在两个名字都认（同时存在时 `WECOM_WEBHOOK_URL` 优先），
+  `/api/settings`、`/api/notify/test` 与设置面板提示同步；README、`.env.example` 也标清。
+- 早期失败的 SMTP 尝试会累加每日邮件计数，旧快照留下 `mail: {20261208: 126}`。
+  修复后只在 `mail.ok` 时计数；本机把失效计数清零，重启后连续两轮 `/api/cron/tick` 均 200，
+  不再误报「到了上限」。
+
+验证：153/153 测试、tsc、eslint 通过；重启后两轮定时任务均正常返回 200。
