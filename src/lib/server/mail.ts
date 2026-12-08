@@ -112,8 +112,11 @@ export function detailLines(page: InstrumentPageData): Line[] {
     }
     // On the hard board the setup is not tradable yet: the entry and the
     // first-seen clock only exist once the next close confirms.
-    if (signal.entry != null) lines.push({ label: "入场", value: price(signal.entry) });
-    if (signal.entryFirstAt) lines.push({ label: "首次识别入场", value: signal.entryFirstAt });
+    if (signal.entry != null) {
+      const when = signal.entryTime ? `（${signal.entryTime}${signal.entryTf ? ` · ${signal.entryTf}` : ""}）` : "";
+      lines.push({ label: "入场", value: `${price(signal.entry)}${when}` });
+    }
+    if (signal.entryFirstAt) lines.push({ label: "扫描台首次识别", value: signal.entryFirstAt });
     lines.push({ label: "止损", value: price(signal.stop) });
     if (signal.targets.length > 0) {
       lines.push({

@@ -196,7 +196,9 @@ export async function runTick({
     const hasSnapshotRows = previousRows.some((row) => row.staleSnapshot || looksLikeSnapshot(row));
     const ageMs = previous ? now.getTime() - previous.savedAt : Number.POSITIVE_INFINITY;
     const coldStart = !previous || ageMs > 60 * 60 * 1000 || hasSnapshotRows;
-    const previousMoment = new Date(now.getTime() - 6 * 60 * 1000);
+    // 40 min covers the last 60m bar of a session: it is only final after the
+    // close, so the first in-session look misses it. Six minutes was too short.
+    const previousMoment = new Date(now.getTime() - 40 * 60 * 1000);
     // One tick after a session closes, scan it once more so the final closed
     // bar is included (that is how a stop-out/target lands on the board).
     const justClosed = (["futures", "a_share", "us"] as const).filter(

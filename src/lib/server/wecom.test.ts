@@ -17,7 +17,7 @@ describe("enterprise wechat entry notification", () => {
     expect(text).toContain("入场确认");
     expect(text).toContain("不锈钢");
     expect(text).toContain("入场：13795");
-    expect(text).toContain("首次识别入场：2026-12-07 10:00");
+    expect(text).toContain("扫描台首次识别：2026-12-07 10:00");
     expect(text).toContain("/instruments/fut.SS?contract=SS2701");
     expect(text).not.toContain("undefined");
   });
