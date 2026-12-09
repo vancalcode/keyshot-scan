@@ -22,6 +22,7 @@ export default async function JournalPage() {
   const entries = await store.getJournal().catch(() => []);
   const active = entries.filter((entry) => entry.status === "active");
   const closed = entries.filter((entry) => entry.status === "closed");
+  const notifyLog = await store.getNotifyLog(100).catch(() => []);
 
   return (
     <div className="min-h-screen">
@@ -126,6 +127,61 @@ export default async function JournalPage() {
                       </td>
                       <td className="num px-2 py-2 text-cand">{entry.score}</td>
                       <td className="max-w-[320px] px-2 py-2 text-[11px] leading-4 text-muted">{entry.note ?? ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section className="mt-8">
+          <h2 className="mb-2 border-b border-line pb-1.5 text-[13px] font-semibold text-ink">通知记录</h2>
+          {notifyLog.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-line/70 px-3 py-5 text-center text-[12px] text-muted">
+              还没有通知记录。后台每轮扫描会把「已发 / 过期未发 / 失败」记在这里。
+            </p>
+          ) : (
+            <div className="quiet-scroll overflow-x-auto">
+              <table className="w-full min-w-[980px] text-[12.5px]">
+                <thead>
+                  <tr className="text-left text-[11px] text-muted">
+                    <th className="px-2 py-1.5">时间</th>
+                    <th className="px-2 py-1.5">阶段</th>
+                    <th className="px-2 py-1.5">品种</th>
+                    <th className="px-2 py-1.5">方向</th>
+                    <th className="px-2 py-1.5">信号 K</th>
+                    <th className="px-2 py-1.5">入场 K</th>
+                    <th className="px-2 py-1.5">结果</th>
+                    <th className="px-2 py-1.5">说明</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line-soft">
+                  {notifyLog.map((item, index) => (
+                    <tr key={`${item.atMs}-${item.key}-${index}`}>
+                      <td className="num px-2 py-2">{item.at}</td>
+                      <td className="px-2 py-2">{item.kind}</td>
+                      <td className="px-2 py-2">
+                        {item.symbol}
+                        <span className="ml-1.5 text-[11px] text-muted">{item.contract}</span>
+                      </td>
+                      <td className="px-2 py-2">{item.side}</td>
+                      <td className="num px-2 py-2 text-[11px]">{item.signalTime ?? "—"}</td>
+                      <td className="num px-2 py-2 text-[11px]">{item.entryTime ?? "—"}</td>
+                      <td className="px-2 py-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[11px] ${
+                            item.action === "sent"
+                              ? "bg-down/10 text-down"
+                              : item.action === "stale"
+                                ? "bg-cand/10 text-cand"
+                                : "bg-up/10 text-up"
+                          }`}
+                        >
+                          {item.action === "sent" ? "已发" : item.action === "stale" ? "过期未发" : "失败"}
+                        </span>
+                      </td>
+                      <td className="max-w-[340px] px-2 py-2 text-[11px] leading-4 text-muted">{item.error ?? ""}</td>
                     </tr>
                   ))}
                 </tbody>

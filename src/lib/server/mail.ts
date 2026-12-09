@@ -2,7 +2,7 @@ import nodemailer, { type Transporter } from "nodemailer";
 import { trimPrice } from "../format";
 import type { InstrumentPageData } from "../market/present";
 import type { SignalOutcome } from "../types";
-import { formatShanghai } from "../time";
+import { formatShanghai, shanghaiToUtcMs } from "../time";
 import type { SignalRecord } from "./store";
 
 export interface MailResult {
@@ -88,7 +88,7 @@ const KIND_HINT: Record<NotifyKind, string> = {
   入场确认: "下一根收盘没破信号 K 收盘，可以入场；同一根信号 K 的首次入场只提醒一次。",
 };
 
-export function detailLines(page: InstrumentPageData): Line[] {
+export function detailLines(page: InstrumentPageData, now: Date = new Date()): Line[] {
   const signal = page.live.signal;
   const lines: Line[] = [];
   lines.push({ label: "合约", value: `${page.contract} · ${page.venueLabel}` });
@@ -117,6 +117,12 @@ export function detailLines(page: InstrumentPageData): Line[] {
       lines.push({ label: "入场", value: `${price(signal.entry)}${when}` });
     }
     if (signal.entryFirstAt) lines.push({ label: "扫描台首次识别", value: signal.entryFirstAt });
+    if (signal.signalTime) {
+      const ageMs = now.getTime() - shanghaiToUtcMs(signal.signalTime);
+      if (Number.isFinite(ageMs) && ageMs > 3_600_000) {
+        lines.push({ label: "信号已过去", value: `${Math.round(ageMs / 3_600_000)} 小时（可能已错过）` });
+      }
+    }
     lines.push({ label: "止损", value: price(signal.stop) });
     if (signal.targets.length > 0) {
       lines.push({
@@ -159,9 +165,9 @@ export function buildSignalMail(
     const link = pageUrl(page.id, page.contract);
     const heading = `${index + 1}) ${page.symbol} ${page.live.sideLabel} · ${page.live.layer}`;
     textLines.push(heading);
-    for (const line of detailLines(page)) textLines.push(`   ${line.label}：${line.value}`);
+    for (const line of detailLines(page, now)) textLines.push(`   ${line.label}：${line.value}`);
     textLines.push(`   链接：${link}`, "");
-    const rows = detailLines(page)
+    const rows = detailLines(page, now)
       .map(
         (line) =>
           `<tr><td style="padding:2px 10px 2px 0;color:#777;vertical-align:top">${esc(line.label)}</td><td style="padding:2px 0">${esc(line.value)}</td></tr>`,

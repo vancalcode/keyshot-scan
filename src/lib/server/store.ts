@@ -18,6 +18,7 @@ const KEYS = {
   archive: "ks:archive",
   notifySettings: "ks:notify-settings",
   entryFirst: "ks:entry-first",
+  notifyLog: "ks:notify-log",
 } as const;
 
 /** A signal that keeps re-appearing on the same bar should not re-send for weeks. */
@@ -27,6 +28,8 @@ const PAGES_TTL_SEC = 7 * 24 * 60 * 60;
 const TICK_TTL_SEC = 3 * 24 * 60 * 60;
 const MAIL_TTL_SEC = 2 * 24 * 60 * 60;
 const JOURNAL_TTL_SEC = 180 * 24 * 60 * 60;
+const NOTIFY_LOG_TTL_SEC = 30 * 24 * 60 * 60;
+const NOTIFY_LOG_MAX = 200;
 const ARCHIVE_TTL_SEC = 365 * 24 * 60 * 60;
 const ENTRY_FIRST_TTL_SEC = 180 * 24 * 60 * 60;
 
@@ -64,6 +67,8 @@ export interface TickRecord {
   entries?: number;
   /** Signals sitting on the hard-signal board this tick. */
   hardSignals?: number;
+  /** Signals skipped because they were older than the alert window. */
+  stale?: number;
   closed: number;
   archived?: number;
   errors: string[];
@@ -119,6 +124,22 @@ export interface ArchiveRecord {
   note?: string;
 }
 
+/** One attempted notification, kept so the alerts themselves can be reviewed. */
+export interface NotifyLogRecord {
+  at: string;
+  atMs: number;
+  kind: "硬信号" | "入场确认";
+  key: string;
+  symbol: string;
+  contract: string;
+  side: string;
+  signalTime?: string;
+  entryTime?: string;
+  /** sent = 发出了；stale = 信号太旧没发；failed = 发了但失败 */
+  action: "sent" | "stale" | "failed";
+  error?: string;
+}
+
 export interface TickStore {
   readonly kind: "redis" | "memory" | "file";
   getWatchlist(): Promise<StoredWatchlist | null>;
@@ -145,6 +166,8 @@ export interface TickStore {
   /** First write wins: a later re-detection must not move the first-seen time. */
   getEntryFirst(keys: string[]): Promise<Record<string, EntryFirstRecord>>;
   markEntryFirst(records: { key: string; at: string; atMs: number }[]): Promise<void>;
+  getNotifyLog(limit: number): Promise<NotifyLogRecord[]>;
+  appendNotifyLog(records: NotifyLogRecord[]): Promise<void>;
 }
 
 /** Upstash returns parsed JSON for JSON-looking strings and strings otherwise. */
@@ -255,6 +278,21 @@ export function createUpstashStore(redis: Redis): TickStore {
       await redis.hsetnx(KEYS.archive, record.key, JSON.stringify(record));
       await redis.expire(KEYS.archive, ARCHIVE_TTL_SEC);
     },
+    async getNotifyLog(limit) {
+      const rows = await redis.lrange(KEYS.notifyLog, 0, Math.max(0, limit - 1));
+      const records: NotifyLogRecord[] = [];
+      for (const value of rows) {
+        const record = decode<NotifyLogRecord>(value);
+        if (record) records.push(record);
+      }
+      return records;
+    },
+    async appendNotifyLog(records) {
+      if (records.length === 0) return;
+      await redis.lpush(KEYS.notifyLog, ...records.map((record) => JSON.stringify(record)));
+      await redis.ltrim(KEYS.notifyLog, 0, NOTIFY_LOG_MAX - 1);
+      await redis.expire(KEYS.notifyLog, NOTIFY_LOG_TTL_SEC);
+    },
     async getNotifySettings() {
       const stored = decode<NotificationSettings>(await redis.get(KEYS.notifySettings));
       return stored ? { ...DEFAULT_NOTIFICATION_SETTINGS, ...stored } : { ...DEFAULT_NOTIFICATION_SETTINGS };
@@ -300,6 +338,7 @@ interface StoreState {
   archive: Map<string, ArchiveRecord>;
   notifySettings: NotificationSettings;
   entryFirst: Map<string, EntryFirstRecord>;
+  notifyLog: NotifyLogRecord[];
 }
 
 function emptyState(): StoreState {
@@ -315,6 +354,7 @@ function emptyState(): StoreState {
     archive: new Map(),
     notifySettings: { ...DEFAULT_NOTIFICATION_SETTINGS },
     entryFirst: new Map(),
+    notifyLog: [],
   };
 }
 
@@ -411,6 +451,14 @@ function memoryStoreFrom(state: StoreState): TickStore {
         }
       }
     },
+    async getNotifyLog(limit) {
+      return state.notifyLog.slice(0, limit);
+    },
+    async appendNotifyLog(records) {
+      if (records.length === 0) return;
+      state.notifyLog.unshift(...records);
+      if (state.notifyLog.length > NOTIFY_LOG_MAX) state.notifyLog.length = NOTIFY_LOG_MAX;
+    },
   };
 }
 
@@ -450,6 +498,7 @@ export function createFileStore(file: string): TickStore {
       archive: [...state.archive],
       notifySettings: state.notifySettings,
       entryFirst: [...state.entryFirst],
+      notifyLog: state.notifyLog,
     });
   }
 
@@ -593,6 +642,16 @@ export function createFileStore(file: string): TickStore {
         }
       });
     },
+    async getNotifyLog(limit) {
+      return state.notifyLog.slice(0, limit);
+    },
+    async appendNotifyLog(records) {
+      if (records.length === 0) return;
+      write((st) => {
+        st.notifyLog.unshift(...records);
+        if (st.notifyLog.length > NOTIFY_LOG_MAX) st.notifyLog.length = NOTIFY_LOG_MAX;
+      });
+    },
   };
 
   // A killed process still wants the last few hundred milliseconds of state.
@@ -635,6 +694,7 @@ function loadState(file: string): StoreState {
         ...((parsed.notifySettings as NotificationSettings | undefined) ?? {}),
       },
       entryFirst: map<EntryFirstRecord>(parsed.entryFirst),
+      notifyLog: Array.isArray(parsed.notifyLog) ? (parsed.notifyLog as NotifyLogRecord[]) : [],
     };
   } catch {
     // A corrupt snapshot must not stop the scanner; start clean and say so.

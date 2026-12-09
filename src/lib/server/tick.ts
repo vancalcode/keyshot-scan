@@ -4,13 +4,13 @@ import { placeholderRow, runScanDetailed } from "../market/present";
 import { openGroups, shanghaiToday, tickGroupIds } from "../sessions";
 import { MARKET_GROUPS, marketGroupOf } from "../markets";
 import { snapshotRow } from "../snapshot";
-import { formatShanghai } from "../time";
-import type { BoardSnapshot, ColumnStatus, Instrument, WorkbenchRow } from "../types";
+import { formatShanghai, shanghaiToUtcMs } from "../time";
+import type { BoardSnapshot, ColumnStatus, Instrument, Timeframe, WorkbenchRow } from "../types";
 import { emptyWatchlistPatch, mergeWatchlist } from "../watchlist-edit";
 import { recordEntryRows, stampEntryPage } from "./entry-first";
 import { mailMaxPerDay, sendSignalClosedMail, sendSignalMail, type MailResult, type NotifyKind } from "./mail";
 import { DEFAULT_NOTIFICATION_SETTINGS, resolveWebhook, type NotificationSettings } from "./settings";
-import type { SignalRecord, TickRecord, TickStore } from "./store";
+import type { NotifyLogRecord, SignalRecord, TickRecord, TickStore } from "./store";
 import { sendSignalWecom, type WecomResult } from "./wecom";
 
 export type Scanner = (ids: string[], universe: Instrument[], deadlineMs: number) => Promise<ScanPayload>;
@@ -55,6 +55,23 @@ interface StageResult {
   mailed: number;
   notified: number;
   count: number;
+  stale: number;
+}
+
+/** Alerts older than this are noise: the entry candle is long gone. */
+const MAX_SIGNAL_AGE_MS: Partial<Record<Timeframe, number>> = {
+  "1d": 48 * 3_600_000,
+  "4H": 12 * 3_600_000,
+  "1H": 6 * 3_600_000,
+  "60m": 6 * 3_600_000,
+  "15m": 3 * 3_600_000,
+  "5m": 1 * 3_600_000,
+};
+
+function signalAgeMs(signal: InstrumentPageData["live"]["signal"], now: Date): number | null {
+  if (!signal?.signalTime) return null;
+  const ms = shanghaiToUtcMs(signal.signalTime);
+  return Number.isFinite(ms) ? now.getTime() - ms : null;
 }
 
 /**
@@ -80,53 +97,105 @@ async function notifyStage(
     seen = await store.getSignalKeys(notifyKeys).catch(() => new Set<string>());
   }
   const fresh = pages.filter((page) => !seen.has(`${prefix}${page.live.signal?.key}`));
-  const result: StageResult = { mailed: 0, notified: 0, count: fresh.length };
+  const result: StageResult = { mailed: 0, notified: 0, count: 0, stale: 0 };
   if (fresh.length === 0) return result;
 
+  // A signal that became the board's primary hours after it formed is not a
+  // tradable alert any more. Skip it, record it, and never retry.
+  const timely: InstrumentPageData[] = [];
+  const stale: InstrumentPageData[] = [];
+  for (const page of fresh) {
+    const age = signalAgeMs(page.live.signal, now);
+    const limit = page.live.signal?.eqTf ? MAX_SIGNAL_AGE_MS[page.live.signal.eqTf] : undefined;
+    if (age != null && limit != null && age > limit) stale.push(page);
+    else timely.push(page);
+  }
+  const log: NotifyLogRecord[] = [];
+  const logOf = (page: InstrumentPageData, action: NotifyLogRecord["action"], error?: string): NotifyLogRecord => ({
+    at: formatShanghai(now, false),
+    atMs: now.getTime(),
+    kind,
+    key: page.live.signal?.key ?? "",
+    symbol: page.symbol,
+    contract: page.contract,
+    side: page.live.sideLabel,
+    signalTime: page.live.signal?.signalTime,
+    entryTime: page.live.signal?.entryTime,
+    action,
+    error,
+  });
+
+  if (stale.length > 0) {
+    result.stale = stale.length;
+    await store.markSignals(
+      [...stale.map((page) => `${prefix}${page.live.signal?.key}`), ...stale.map((page) => page.live.signal?.key ?? "")].filter(Boolean),
+      formatShanghai(now, false),
+    ).catch(() => {});
+    for (const page of stale) {
+      log.push(logOf(page, "stale", `信号已过去 ${Math.round((signalAgeMs(page.live.signal, now) ?? 0) / 3_600_000)} 小时，超过时效，未发送`));
+    }
+  }
+
+  result.count = timely.length;
   const sent: boolean[] = [];
-  const freshKeys = fresh.map((page) => page.live.signal?.key ?? "").filter(Boolean);
-  if (settings.email) {
+  const timelyKeys = timely.map((page) => page.live.signal?.key ?? "").filter(Boolean);
+  let mailError: string | undefined;
+  let wecomError: string | undefined;
+  if (timely.length > 0 && settings.email) {
     const day = shanghaiToday(now).replace(/-/g, "");
     // The daily cap counts mails actually sent, not attempts: a failed SMTP
     // attempt used to burn the quota and left 124/40 by the evening.
     const count = await store.getMailCount(day).catch(() => 0);
     if (count >= mailMaxPerDay()) {
-      errors.push(`今天已发 ${count} 封，到了上限（${mailMaxPerDay()}），这条${kind}没有发`);
+      mailError = `今天已发 ${count} 封，到了上限（${mailMaxPerDay()}）`;
+      errors.push(`${mailError}，这条${kind}没有发`);
     } else {
-      const mail = await mailer(fresh, now, kind).catch((error) => ({
+      const mail = await mailer(timely, now, kind).catch((error) => ({
         ok: false,
         error: errorText(error, "邮件发送失败"),
       }));
       if (mail.ok) {
-        result.mailed = fresh.length;
+        result.mailed = timely.length;
         sent.push(true);
         await store.incrMailCount(day).catch(() => {});
       } else {
-        errors.push(`${kind}邮件没发出去：${mail.error ?? "未知原因"}`);
+        mailError = mail.error ?? "未知原因";
+        errors.push(`${kind}邮件没发出去：${mailError}`);
       }
     }
   }
-  if (settings.wecom) {
+  if (timely.length > 0 && settings.wecom) {
     if (!webhook) {
+      wecomError = "没有配置 webhook";
       errors.push(`${kind}企业微信没发：没有配置 webhook`);
     } else {
-      const push = await wecomNotifier(fresh, now, webhook, kind).catch((error) => ({
+      const push = await wecomNotifier(timely, now, webhook, kind).catch((error) => ({
         ok: false,
         error: errorText(error, "企业微信通知失败"),
       }));
       if (push.ok) {
-        result.notified = fresh.length;
+        result.notified = timely.length;
         sent.push(true);
       } else {
-        errors.push(`${kind}企业微信通知没发出去：${push.error ?? "未知原因"}`);
+        wecomError = push.error ?? "未知原因";
+        errors.push(`${kind}企业微信通知没发出去：${wecomError}`);
       }
     }
+  }
+  if (timely.length > 0) {
+    const failed = mailError || wecomError;
+    const delivered = sent.some(Boolean);
+    for (const page of timely) log.push(logOf(page, delivered ? "sent" : "failed", delivered ? undefined : failed));
   }
   if (sent.some(Boolean)) {
     // Mark both the staged key and the legacy raw signal key: a rolled contract
     // or a new signal candle still produces a fresh notification.
-    await store.markSignals([...notifyKeys, ...freshKeys], formatShanghai(now, false)).catch(() => {});
+    await store.markSignals(
+      [...timely.map((page) => `${prefix}${page.live.signal?.key}`), ...timelyKeys],
+      formatShanghai(now, false),
+    ).catch(() => {});
   }
+  if (log.length > 0) await store.appendNotifyLog(log).catch(() => {});
   return result;
 }
 
@@ -286,7 +355,7 @@ export async function runTick({
       ? await notifyStage(
           "硬信号", "hard:", hardPages, now, store, settings, webhook, mailer, wecomNotifier, errors,
         )
-      : { mailed: 0, notified: 0, count: 0 };
+      : { mailed: 0, notified: 0, count: 0, stale: 0 };
     const entryStage = await notifyStage(
       "入场确认", "entry:", entryPages, now, store, settings, webhook, mailer, wecomNotifier, errors,
     );
@@ -312,7 +381,14 @@ export async function runTick({
       currentKeys.add(key);
       const existing = activeMap.get(key);
       if (existing) {
-        await store.upsertJournal({ ...existing, lastSeenAtMs: now.getTime(), score: row.score ?? existing.score }).catch(() => {});
+        await store.upsertJournal({
+          ...existing,
+          lastSeenAtMs: now.getTime(),
+          score: row.score ?? existing.score,
+          // Keep the last summary that belonged to THIS signal; the board row
+          // may already be pointing at a different setup on the same instrument.
+          note: row.signalKey === key ? row.summary : existing.note,
+        }).catch(() => {});
         continue;
       }
       const page = pages.get(row.id);
@@ -334,6 +410,7 @@ export async function runTick({
         lastSeenAtMs: now.getTime(),
         score: row.score ?? 0,
         status: "active",
+        note: row.summary,
       };
       await store.upsertJournal(record).catch(() => {});
     }
@@ -347,7 +424,7 @@ export async function runTick({
         outcome: row?.outcome ?? "demoted",
         closedAt: atLabel,
         closedAtMs: now.getTime(),
-        note: row?.summary,
+        note: record.note ?? row?.summary,
       };
       await store.upsertJournal(closedRecord).catch(() => {});
       closed.push(closedRecord);
@@ -395,6 +472,7 @@ export async function runTick({
       newSignals: freshCount,
       mailed,
       notified,
+      stale: hardStage.stale + entryStage.stale,
       entries: entries.length,
       closed: closed.length,
       archived: closed.filter((item) => item.outcome === "stopped" || item.outcome === "target").length,

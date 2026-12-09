@@ -25,7 +25,7 @@ export function buildSignalWecomMessage(
   ];
   pages.forEach((page, index) => {
     lines.push(`**${index + 1}. ${escapeMarkdown(`${page.symbol} ${page.live.sideLabel} · ${page.live.layer}`)}**`);
-    for (const line of detailLines(page)) {
+    for (const line of detailLines(page, now)) {
       lines.push(`> ${escapeMarkdown(line.label)}：${escapeMarkdown(line.value)}`);
     }
     lines.push(`> [打开 K 线](${pageUrl(page.id, page.contract)})`, "");

@@ -6,13 +6,15 @@ import { runTick } from "./tick";
 import { snapshotRow } from "../snapshot";
 import { ssConfirmedMaterialized, ssMaterialized } from "./test-fixtures";
 
-const MONDAY_MORNING = new Date("2026-12-07T10:00:00+08:00");
+// 2026-12-04 23:00 is one hour after the SS fixture signal (12-04 22:00),
+// so it is inside the same-session alert window.
+const MONDAY_MORNING = new Date("2026-12-04T23:00:00+08:00");
 
 function payloadOf(page: InstrumentPageData, row: WorkbenchRow): ScanPayload {
   return {
     board: {
       origin: "live",
-      scannedAt: "2026-12-07 10:00",
+      scannedAt: "2026-12-04 23:00",
       title: "后台扫描",
       cutoffNote: "",
       rows: [row],
@@ -139,12 +141,40 @@ describe("entry notifications", () => {
     expect(first.mailed).toBe(0);
     expect(wecom).toHaveBeenCalledTimes(1);
     expect(mailer).not.toHaveBeenCalled();
-    expect(page.live.signal?.entryFirstAt).toBe("2026-12-07 10:00");
-    expect((await store.getBoard())?.board.rows[0].entryFirstAt).toBe("2026-12-07 10:00");
+    expect(page.live.signal?.entryFirstAt).toBe("2026-12-04 23:00");
+    expect((await store.getBoard())?.board.rows[0].entryFirstAt).toBe("2026-12-04 23:00");
 
     const second = await runTick({ now: MONDAY_MORNING, store, scan, mailer, wecomNotifier: wecom });
     expect(second.notified).toBe(0);
     expect(wecom).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips a signal that became the primary hours after it formed, and records why", async () => {
+    const store = createMemoryStore();
+    await store.setNotifySettings({ email: true, wecom: true, wecomWebhook: HOOK });
+    const { row, page } = ssConfirmedMaterialized();
+    // The entry candle is 3.5 days old relative to MONDAY_MORNING: no longer a
+    // tradable alert even though it is still the board's primary.
+    if (page.live.signal) page.live.signal.signalTime = "2026-12-01 10:00:00";
+    const wecom = vi.fn(async () => ({ ok: true }));
+    const mailer = vi.fn(async () => ({ ok: true }));
+    const scan = async () => payloadOf(page, row);
+
+    const first = await runTick({ now: MONDAY_MORNING, store, scan, mailer, wecomNotifier: wecom });
+    expect(first.stale).toBe(1);
+    expect(first.notified).toBe(0);
+    expect(first.mailed).toBe(0);
+    expect(wecom).not.toHaveBeenCalled();
+    expect(mailer).not.toHaveBeenCalled();
+
+    const log = await store.getNotifyLog(5);
+    expect(log[0]?.action).toBe("stale");
+    expect(log[0]?.signalTime).toBe("2026-12-01 10:00:00");
+
+    // Marked as seen: a stale alert is not retried every five minutes.
+    const second = await runTick({ now: MONDAY_MORNING, store, scan, mailer, wecomNotifier: wecom });
+    expect(second.stale).toBe(0);
+    expect(second.notified).toBe(0);
   });
 
   it("reports a missing webhook instead of silently skipping, then sends once configured", async () => {
@@ -207,7 +237,7 @@ describe("entry notifications", () => {
     expect(second.notified).toBe(1);
     expect(wecom).toHaveBeenCalledTimes(2);
     expect(wecom.mock.calls[1][3]).toBe("入场确认");
-    expect(page.live.signal?.entryFirstAt).toBe("2026-12-07 10:00");
+    expect(page.live.signal?.entryFirstAt).toBe("2026-12-04 23:00");
   });
 
   it("keeps the two stages in separate dedupe buckets on one tick", async () => {
@@ -276,7 +306,7 @@ describe("entry notifications", () => {
     expect(result.mailed).toBe(0);
     expect(wecom).not.toHaveBeenCalled();
     expect(mailer).not.toHaveBeenCalled();
-    expect(page.live.signal?.entryFirstAt).toBe("2026-12-07 10:00");
+    expect(page.live.signal?.entryFirstAt).toBe("2026-12-04 23:00");
   });
 
   it("labels the email as an entry confirmation", async () => {
