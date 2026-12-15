@@ -86,6 +86,43 @@ function near(price: number, keys: number[], distance: number): boolean {
 }
 
 /**
+ * 外汇/指数/原油 uses two layers of the same sweep engine:
+ * 1H structure + 15m sweep/signal close, and 15m structure + 5m entry.
+ * The 1H and 15m frames are context only — their own native signals are not
+ * a third layer. Same direction near the same price is one setup. The caller
+ * drops an opposite lower-layer setup when the higher layer already has one.
+ */
+function yahooLayerSetups(frames: Map<Timeframe, FrameResult>, cfg: ScanConfig): Setup[] {
+  const hour = frames.get("60m");
+  const m15 = frames.get("15m");
+  const m5 = frames.get("5m");
+  const all: Setup[] = [];
+  if (m15 && hour) {
+    const distance = hour.atr * cfg.xtfContextNearAtrK;
+    for (const setup of m15.setups) {
+      if (!near(setup.eqPrice, keyPrices(hour), distance)) continue;
+      if (channelConflicts(hour.channel, setup.side)) continue;
+      all.push({ ...setup, layer: "main_1h", structureTf: "60m", eqTf: "15m" });
+    }
+  }
+  if (m5 && m15) {
+    const distance = m15.atr * cfg.xtfContextNearAtrK;
+    for (const setup of m5.setups) {
+      if (!near(setup.eqPrice, keyPrices(m15), distance)) continue;
+      if (channelConflicts(m15.channel, setup.side)) continue;
+      const tol = Math.max(setup.tolerance, m5.tol, m15.tol);
+      const same = all.find((item) => item.side === setup.side && Math.abs(item.eqPrice - setup.eqPrice) <= tol);
+      if (same) {
+        same.xtfConfirmed = true;
+        continue;
+      }
+      all.push({ ...setup, layer: "fast_15m", structureTf: "15m", eqTf: "5m" });
+    }
+  }
+  return all;
+}
+
+/**
  * `1H` (OKX) and `60m` (Sina futures) are the same period under two labels, so
  * a 1d signal can look for its entry on whichever one the feed actually has.
  */
@@ -320,6 +357,9 @@ function nextFor(column: ColumnStatus, instrument: Instrument): string {
       const board = instrument.board ?? "主板";
       return `按入场价执行；T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效`;
     }
+    if (instrument.kind === "yahoo") {
+      return "按入场价执行；5 分钟只优化成交。收盘破信号 K 极值就作废，盘中打到止损同样作废";
+    }
     return "按入场价执行；收盘破信号 K 极值就作废，盘中打到止损同样作废";
   }
   if (column === "HARD_SIGNAL") {
@@ -327,6 +367,7 @@ function nextFor(column: ColumnStatus, instrument: Instrument): string {
       const board = instrument.board ?? "主板";
       return `等下一根收盘确认；T+1 当日不能平，${board}涨跌停 ${aSharePriceLimit(board)}% 可能让止损失效`;
     }
+    if (instrument.kind === "yahoo") return "等下一根收盘确认；入场看 5 分钟。收盘破信号 K 极值就作废";
     return instrument.kind === "futures"
       ? "等下一根收盘确认；夜盘用 15 分钟和 5 分钟跟踪"
       : "等下一根收盘确认；收盘破信号 K 极值就作废";
@@ -339,6 +380,7 @@ function nextFor(column: ColumnStatus, instrument: Instrument): string {
 
 export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   const cfg = input.cfg ?? DEFAULT_CONFIG;
+  const yahoo = input.instrument.kind === "yahoo";
   const hourly: Timeframe = input.instrument.kind === "okx_swap" ? "1H" : "60m";
   const prepared: Partial<Record<Timeframe, Bar[]>> = {};
   const closedByTf: Partial<Record<Timeframe, Bar[]>> = {};
@@ -355,11 +397,15 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   const reference = referenceBias(dailyClosed, cfg, input.contract);
   const bias = computeBias(dailyClosed, cfg, input.contract);
 
-  const dataOk = (closedByTf[hourly]?.length ?? 0) >= 20 || dailyClosed.length >= 20;
+  const dataOk = yahoo
+    ? (closedByTf["60m"]?.length ?? 0) >= 20 || (closedByTf["15m"]?.length ?? 0) >= 20
+    : (closedByTf[hourly]?.length ?? 0) >= 20 || dailyClosed.length >= 20;
   if (!dataOk) {
     return {
       column: "NO_DATA",
-      summary: "这次没有拉到可用的日线或 60 分钟 K 线，不编造价格",
+      summary: yahoo
+        ? "这次没有拉到可用的 1 小时或 15 分钟 K 线，不编造价格"
+        : "这次没有拉到可用的日线或 60 分钟 K 线，不编造价格",
       invalidate: "—",
       nextAction: "等行情恢复后再扫",
       side: null,
@@ -386,9 +432,9 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
     if ((closedByTf[tf]?.length ?? 0) < cfg.swingLeft + cfg.swingRight + 8) return;
     frames.set(tf, scanTimeframe(bars, cfg, tf, layer));
   };
-  scan("1d", "futures_daily");
-  scan(hourly, input.instrument.kind === "okx_swap" ? "main_1h" : "futures_60m");
-  scan("4H", "xtf");
+  if (!yahoo) scan("1d", "futures_daily");
+  scan(hourly, input.instrument.kind === "okx_swap" || yahoo ? "main_1h" : "futures_60m");
+  if (!yahoo) scan("4H", "xtf");
   scan("15m", "fast_15m");
   scan("5m", "fast_5m");
 
@@ -396,31 +442,35 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
   const m15 = frames.get("15m");
   let all: Setup[] = [];
 
-  for (const [tf, frame] of frames) {
-    if (tf === "4H") continue;
-    for (const setup of frame.setups) {
-      let layer = setup.layer;
-      let structureTf = setup.structureTf ?? null;
-      if (tf === "15m") {
-        const distance = (hourlyFrame?.atr ?? 0) * cfg.xtfContextNearAtrK;
-        if (near(setup.eqPrice, keyPrices(hourlyFrame), distance)) {
-          layer = input.instrument.kind === "okx_swap" ? "main_1h" : "futures_60m";
-          structureTf = hourly;
-        } else {
-          layer = "fast_15m";
+  if (yahoo) {
+    all = yahooLayerSetups(frames, cfg);
+  } else {
+    for (const [tf, frame] of frames) {
+      if (tf === "4H") continue;
+      for (const setup of frame.setups) {
+        let layer = setup.layer;
+        let structureTf = setup.structureTf ?? null;
+        if (tf === "15m") {
+          const distance = (hourlyFrame?.atr ?? 0) * cfg.xtfContextNearAtrK;
+          if (near(setup.eqPrice, keyPrices(hourlyFrame), distance)) {
+            layer = input.instrument.kind === "okx_swap" ? "main_1h" : "futures_60m";
+            structureTf = hourly;
+          } else {
+            layer = "fast_15m";
+          }
         }
+        if (tf === "5m") {
+          const distance = (m15?.atr ?? 0) * cfg.xtfContextNearAtrK;
+          if (!near(setup.eqPrice, keyPrices(m15), distance)) continue;
+          layer = "fast_15m";
+          structureTf = "15m";
+        }
+        all.push({ ...setup, layer, structureTf });
       }
-      if (tf === "5m") {
-        const distance = (m15?.atr ?? 0) * cfg.xtfContextNearAtrK;
-        if (!near(setup.eqPrice, keyPrices(m15), distance)) continue;
-        layer = "fast_15m";
-        structureTf = "15m";
-      }
-      all.push({ ...setup, layer, structureTf });
     }
   }
 
-  if (cfg.xtfEnabled) {
+  if (cfg.xtfEnabled && !yahoo) {
     const pairs: { S: Timeframe; E: Timeframe }[] = [
       { S: hourly, E: "5m" },
       { S: "1d", E: hourly },
@@ -484,6 +534,18 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
     );
     if (blocked && (setup.layer === "fast_15m" || setup.layer === "fast_5m" || setup.layer === "xtf" || setup.layer === "futures_60m" || setup.layer === "main_1h")) {
       if (LAYER_WEIGHT[blocked.layer] > LAYER_WEIGHT[setup.layer]) continue;
+    }
+    if (
+      yahoo &&
+      setup.layer === "fast_15m" &&
+      kept.some(
+        (item) =>
+          item.layer === "main_1h" &&
+          item.side !== setup.side &&
+          (item.complete || item.missing === "sweep" || item.missing === "signal"),
+      )
+    ) {
+      continue;
     }
     if (
       setup.complete &&
@@ -582,7 +644,9 @@ export function analyzeInstrument(input: AnalyzeInput): AnalyzeResult {
     // Step down from the structure that produced the signal, not from the
     // timeframe the equal level happened to print on: a 15m signal whose
     // equal level sits on 5m still looks for its fill on 5m.
-    const frame = resolveFrame(prepared, smallerTimeframe(primary.structureTf ?? primary.eqTf));
+    const stepTf: Timeframe | null =
+      yahoo && primary.eqTf === "15m" ? "5m" : smallerTimeframe(primary.structureTf ?? primary.eqTf);
+    const frame = resolveFrame(prepared, stepTf);
     const found = frame
       ? findEntry(
           frame.bars,

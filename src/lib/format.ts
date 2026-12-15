@@ -3,7 +3,7 @@ import type { ColumnStatus, Timeframe, Venue } from "./types";
 export function trimPrice(value: number): string {
   if (!Number.isFinite(value)) return "—";
   const abs = Math.abs(value);
-  const digits = abs >= 1000 ? 1 : abs >= 100 ? 2 : abs >= 1 ? 2 : 4;
+  const digits = abs >= 1000 ? 2 : abs >= 100 ? 3 : abs >= 10 ? 2 : 5;
   return value.toFixed(digits).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
 }
 
@@ -43,6 +43,7 @@ export const VENUE_LABEL: Record<Venue, string> = {
   SSE: "上交所",
   SZSE: "深交所",
   BSE: "北交所",
+  YAHOO: "Yahoo",
 };
 
 export function columnTone(column: ColumnStatus): string {

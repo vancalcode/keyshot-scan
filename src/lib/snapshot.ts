@@ -332,7 +332,13 @@ function rowFromSeed(seed: Seed): WorkbenchRow {
     biasLabel: "方向过滤关",
     biasNote: "这轮快照还没有用日线排列过滤。规则保留，默认关闭。",
     sourceNote:
-      instrument.kind === "okx_swap" ? "OKX 公开行情" : instrument.kind === "a_share" ? "新浪 A 股公开行情" : "新浪期货",
+      instrument.kind === "okx_swap"
+        ? "OKX 公开行情"
+        : instrument.kind === "a_share"
+          ? "新浪 A 股公开行情"
+          : instrument.kind === "yahoo"
+            ? "Yahoo Finance 公开行情"
+            : "新浪期货",
   };
 }
 

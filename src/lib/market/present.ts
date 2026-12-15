@@ -31,6 +31,7 @@ import {
   type FeedBars,
   type QuoteBundle,
 } from "./feed";
+import { yahooDelayNote } from "./yahoo";
 
 const COLUMN_RANK: Record<ColumnStatus, number> = {
   ENTRY: 0,
@@ -128,7 +129,7 @@ export function analysisToRow(
     board: instrument.board,
     tags: [
       ...analysis.tags,
-      ...(quality === "degraded" ? ["连续合约"] : []),
+      ...(quality === "degraded" ? [instrument.kind === "yahoo" ? "备用行情" : "连续合约"] : []),
       ...(analysis.warnings.length > 0 ? ["部分周期缺失"] : []),
     ],
     priority: instrument.priority,
@@ -286,6 +287,7 @@ function buildPage(input: MaterializeInput & { row: WorkbenchRow }): InstrumentP
   const initialTf: InstrumentPageData["initialTf"] =
     sourceTf === "15m" ? "15m" : sourceTf === "5m" ? "5m" : sourceTf === "1d" ? "1d" : "60m";
   const show5m =
+    instrument.kind === "yahoo" ||
     seed.column === "HARD_SIGNAL" ||
     seed.column === "CANDIDATE" ||
     analysis.column === "HARD_SIGNAL" ||
@@ -293,14 +295,24 @@ function buildPage(input: MaterializeInput & { row: WorkbenchRow }): InstrumentP
     analysis.primary?.eqTf === "5m" ||
     analysis.primary?.layer === "fast_15m" ||
     analysis.primary?.layer === "xtf";
-  const timeframes: InstrumentPageData["timeframes"] = [
-    { id: "1d", label: "日线" },
-    { id: "60m", label: "60分钟" },
-    { id: "15m", label: "15分钟" },
-  ];
-  if (show5m) timeframes.push({ id: "5m", label: "5分钟" });
+  const timeframes: InstrumentPageData["timeframes"] =
+    instrument.kind === "yahoo"
+      ? [
+          { id: "60m", label: "60分钟" },
+          { id: "15m", label: "15分钟" },
+          { id: "5m", label: "5分钟" },
+        ]
+      : [
+          { id: "1d", label: "日线" },
+          { id: "60m", label: "60分钟" },
+          { id: "15m", label: "15分钟" },
+        ];
+  if (instrument.kind !== "yahoo" && show5m) timeframes.push({ id: "5m", label: "5分钟" });
+  const delay = instrument.kind === "yahoo" ? yahooDelayNote(instrument.root) : null;
   const contractNote =
-    instrument.kind === "a_share"
+    instrument.kind === "yahoo"
+      ? `${contract} 来自 Yahoo Finance。1 小时做结构，15 分钟收盘是信号，5 分钟找入场。${delay ?? ""}`
+      : instrument.kind === "a_share"
       ? `${contract} 按代码直取，没有换月。${instrument.notes ?? ""}`
       : quality === "degraded"
         ? `${contract} 是连续合约，不是可交易月码。`
@@ -353,7 +365,15 @@ function buildPage(input: MaterializeInput & { row: WorkbenchRow }): InstrumentP
 export function materializeInstrument(input: MaterializeInput): { row: WorkbenchRow; page: InstrumentPageData } {
   const { instrument, contract, quality, analysis, quotes, now } = input;
   const row = analysisToRow(instrument, contract, quality, analysis, input.sourceNote);
-  const quoted = applyLiveQuote(row, instrument, contract, quotes, now);
+  let quoted = applyLiveQuote(row, instrument, contract, quotes, now);
+  if (!quoted && instrument.kind === "yahoo" && input.feed.quote) {
+    const labeled = labelFromTicker(input.feed.quote, now);
+    if (labeled) {
+      row.lastLabel = labeled.label;
+      row.quoteAtMs = labeled.atMs;
+      quoted = true;
+    }
+  }
   if (instrument.kind === "a_share" && !quoted) {
     row.column = "NO_DATA";
     row.side = null;
@@ -382,18 +402,20 @@ async function scanOne(
   pageBars: number | undefined,
 ): Promise<{ row: WorkbenchRow; score: number; page: InstrumentPageData }> {
   const feed = await fetchBars(instrument, resolved.code, now);
+  const contract = feed.contract ?? resolved.code;
+  const quality = feed.quality ?? resolved.quality;
   const analysis = analyzeInstrument({
     instrument,
-    contract: resolved.code,
+    contract,
     barsByTf: feed.barsByTf,
     nowMs: now.getTime(),
     missingTfs: feed.missing,
   });
-  const source = [resolved.note, ...feed.notes].join(" ");
+  const source = instrument.kind === "yahoo" ? feed.notes.join("") : [resolved.note, ...feed.notes].join(" ");
   const { row, page } = materializeInstrument({
     instrument,
-    contract: resolved.code,
-    quality: resolved.quality,
+    contract,
+    quality,
     analysis,
     feed,
     quotes,
@@ -534,7 +556,8 @@ export async function runScanDetailed(
         continue;
       }
       try {
-        const result = await scanOne(instrument, now, resolvedFor(instrument), bundle, seedFor(instrument), options.pageBars);
+        const resolved = resolvedFor(instrument);
+        const result = await scanOne(instrument, now, resolved, bundle, seedFor(instrument), options.pageBars);
         items.push(result);
         pages.set(instrument.id, result.page);
       } catch (error) {
@@ -594,7 +617,7 @@ export async function runScanDetailed(
       title: "刚刚的公开行情",
       cutoffNote: ids
         ? "这次只拉取开市或仍在报价的品种。未开市的国内期货沿用上一次结果，不编新价格。信号仍只用已收盘 K。"
-        : "实时拉取。国内期货按夜盘时段，A 股按 09:30–11:30 / 13:00–15:00，加密货币全天，贵金属和美股永续看 OKX 是否还在报价。信号只用已收盘 K。",
+        : "实时拉取。国内期货按夜盘时段，A 股按 09:30–11:30 / 13:00–15:00，外汇/指数/原油大约周一 05:00 或 06:00 到周六同一时间（上海），加密货币全天，贵金属和美股永续看 OKX 是否还在报价。信号只用已收盘 K。",
       rows: items.map((item) => item.row),
       errors,
     },
@@ -620,12 +643,20 @@ export async function loadInstrumentPage(
   const instrument = provided?.id === id ? provided : findInstrument(id);
   const seed = snapshotRow(id) ?? (instrument ? placeholderRow(instrument) : undefined);
   if (!instrument || !seed) return null;
-  const contract = requested && contractBelongs(instrument, requested) ? requested : instrument.snapshotContract;
-  const quality = contract === instrument.snapshotContract ? instrument.contractQuality : contract.endsWith("0") ? "degraded" : "main";
+  const requestedContract = requested && contractBelongs(instrument, requested) ? requested : instrument.snapshotContract;
   const [feed, quotes] = await Promise.all([
-    fetchBars(instrument, contract, now),
-    fetchQuoteBundle(instrument, contract).catch(() => EMPTY_QUOTE_BUNDLE),
+    fetchBars(instrument, requestedContract, now),
+    fetchQuoteBundle(instrument, requestedContract).catch(() => EMPTY_QUOTE_BUNDLE),
   ]);
+  const contract = instrument.kind === "yahoo" && feed.contract ? feed.contract : requestedContract;
+  const quality =
+    instrument.kind === "yahoo"
+      ? (feed.quality ?? "main")
+      : contract === instrument.snapshotContract
+        ? instrument.contractQuality
+        : contract.endsWith("0")
+          ? "degraded"
+          : "main";
   const analysis = analyzeInstrument({
     instrument,
     contract,
@@ -642,7 +673,7 @@ export async function loadInstrumentPage(
     quotes,
     now,
     seed,
-    sourceNote: feed.notes.join(" "),
+    sourceNote: feed.notes.join(instrument.kind === "yahoo" ? "" : " "),
   });
   return page;
 }

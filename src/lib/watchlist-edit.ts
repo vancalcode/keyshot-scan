@@ -162,6 +162,40 @@ export function normalizeOkxCode(input: string): string | { error: string } {
   return instId;
 }
 
+export function normalizeYahooSymbol(input: string): string | { error: string } {
+  const text = input.trim().toUpperCase();
+  if (!text) return { error: "填写 Yahoo 代码，例如 EURUSD=X、NQ=F 或 CL=F。" };
+  if (/^\d{6}$/.test(text) || /^(SH|SZ|BJ)\d{6}$/.test(text)) {
+    return { error: "这像 A 股代码。A 股请用单独的入口添加，别编成期货根码。" };
+  }
+  if (!/^\^?[A-Z][A-Z0-9.^=-]{0,24}$/.test(text)) {
+    return { error: "Yahoo 代码像 EURUSD=X、NQ=F、^N225 或 CL=F。" };
+  }
+  return text;
+}
+
+export function buildYahooInstrument(input: { name?: string; symbol?: string }): Instrument | { error: string } {
+  const symbol = normalizeYahooSymbol(input.symbol ?? "");
+  if (typeof symbol !== "string") return symbol;
+  const known = WATCHLIST.find((item) => item.kind === "yahoo" && item.snapshotContract === symbol);
+  if (known) return known;
+  const slug = symbol.replace(/^\^/, "").replace(/=(?:X|F)$/, "").replace(/[^A-Z0-9]/g, "");
+  if (!slug) return { error: "Yahoo 代码像 EURUSD=X、NQ=F、^N225 或 CL=F。" };
+  const name = (input.name ?? "").trim().slice(0, 40) || symbol;
+  return {
+    id: `yf.${slug}`,
+    name,
+    venue: "YAHOO",
+    kind: "yahoo",
+    root: slug,
+    priority: "core",
+    snapshotContract: symbol,
+    contractQuality: "main",
+    marketGroup: "fx",
+    notes: "用户添加",
+  };
+}
+
 export function buildOkxInstrument(instId: string, group: MarketGroup | null, name?: string): Instrument | { error: string } {
   const root = instId.split("-")[0] ?? "";
   const refused = refusalReason({ name, root, instId });
@@ -201,6 +235,10 @@ export function sanitizeInstrument(raw: unknown): Instrument | null {
   }
   if (item.kind === "a_share") {
     const built = buildAShareInstrument({ name: item.name, code: item.snapshotContract || item.root });
+    return "error" in built ? null : built;
+  }
+  if (item.kind === "yahoo") {
+    const built = buildYahooInstrument({ name: item.name, symbol: item.snapshotContract || item.root });
     return "error" in built ? null : built;
   }
   if (item.kind === "okx_swap" && typeof item.okxInstId === "string") {

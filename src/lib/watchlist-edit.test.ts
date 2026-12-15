@@ -5,6 +5,7 @@ import {
   buildAShareInstrument,
   buildFuturesInstrument,
   buildOkxInstrument,
+  buildYahooInstrument,
   emptyWatchlistPatch,
   mergeWatchlist,
   removeFromPatch,
@@ -68,6 +69,37 @@ describe("scan universe", () => {
     const defaults = resolveScanUniverse(undefined, ["fut.SS", "nope"]);
     expect(defaults.instruments).toHaveLength(WATCHLIST.length);
     expect(defaults.ids).toEqual(["fut.SS"]);
+  });
+});
+
+describe("Yahoo symbols", () => {
+  it("keeps a known pair, accepts another Yahoo symbol, and still rejects A-share codes", () => {
+    expect(buildYahooInstrument({ symbol: "eurusd=x" })).toMatchObject({
+      id: "yf.EURUSD",
+      snapshotContract: "EURUSD=X",
+      marketGroup: "fx",
+      kind: "yahoo",
+    });
+    expect(buildYahooInstrument({ symbol: "NQ=F" })).toMatchObject({
+      id: "yf.NQ",
+      yahooFallbacks: ["^NDX"],
+    });
+    expect(buildYahooInstrument({ symbol: "600519" })).toEqual({
+      error: "这像 A 股代码。A 股请用单独的入口添加，别编成期货根码。",
+    });
+    expect(buildYahooInstrument({ symbol: "sh600519" })).toEqual({
+      error: "这像 A 股代码。A 股请用单独的入口添加，别编成期货根码。",
+    });
+    const gold = buildYahooInstrument({ name: "黄金", symbol: "GC=F" });
+    expect(gold).toMatchObject({ id: "yf.GC", snapshotContract: "GC=F", venue: "YAHOO", marketGroup: "fx" });
+    expect(buildFuturesInstrument({ venue: "SHFE", root: "NQ" })).toEqual({
+      error: "纳指和日经不在可交易市场里，不用代理合约去代替。",
+    });
+    if ("error" in gold) return;
+    expect(sanitizeInstrument(JSON.parse(JSON.stringify(gold)))).toMatchObject({ id: "yf.GC", snapshotContract: "GC=F" });
+    const resolved = resolveScanUniverse([gold], ["yf.GC"]);
+    expect(resolved.rejected).toBe(0);
+    expect(resolved.ids).toEqual(["yf.GC"]);
   });
 });
 

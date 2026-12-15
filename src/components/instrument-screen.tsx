@@ -17,9 +17,12 @@ import {
   formatCountdown,
   formatSessionWhen,
   futuresInSession,
+  fxCaution,
+  fxInSession,
   instrumentRefreshable,
   nextAShareOpen,
   nextFuturesOpen,
+  nextFxOpen,
   usSwapCaution,
 } from "@/lib/sessions";
 import { mergeWatchlist, readWatchlistPatch } from "@/lib/watchlist-edit";
@@ -159,13 +162,17 @@ export function InstrumentScreen({
       ? !futuresInSession(instrument.root, moment)
       : group === "a_share"
         ? !aShareInSession(moment)
-        : false;
+        : group === "fx"
+          ? !fxInSession(moment)
+          : false;
   const nextOpen =
     group === "futures" && instrument
       ? nextFuturesOpen(instrument.root, moment)
       : group === "a_share" && closed
         ? nextAShareOpen(moment)
-        : null;
+        : group === "fx" && closed
+          ? nextFxOpen(moment)
+          : null;
 
   useEffect(() => {
     if (closed || inflight.current) return;
@@ -214,7 +221,7 @@ export function InstrumentScreen({
         ? "报价暂停"
         : formatCountdown(remain);
   const caution =
-    group === "us" ? usSwapCaution(moment) : group === "a_share" ? aShareCaution(initial.board ?? "主板", moment) : null;
+    group === "us" ? usSwapCaution(moment) : group === "a_share" ? aShareCaution(initial.board ?? "主板", moment) : group === "fx" ? fxCaution(moment) : null;
 
   const { prefix: lastPrefix, price: lastPrice, stamp: lastStamp } = splitQuoteLabel(data.live.lastLabel);
 

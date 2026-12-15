@@ -1,9 +1,11 @@
 import { lookupOkxSwap } from "@/lib/market/feed";
+import { lookupYahooSymbol } from "@/lib/market/yahoo";
 import type { MarketGroup } from "@/lib/markets";
 import {
   buildAShareInstrument,
   buildFuturesInstrument,
   buildOkxInstrument,
+  buildYahooInstrument,
   normalizeOkxCode,
   suggestedOkxGroup,
 } from "@/lib/watchlist-edit";
@@ -19,6 +21,7 @@ export async function POST(request: Request) {
       root?: string;
       code?: string;
       instId?: string;
+      symbol?: string;
       group?: MarketGroup | null;
     };
     if (body.kind === "futures") {
@@ -29,6 +32,13 @@ export async function POST(request: Request) {
     if (body.kind === "a_share") {
       const built = buildAShareInstrument({ name: body.name, code: body.code ?? body.root });
       if ("error" in built) return Response.json({ error: built.error }, { status: 400 });
+      return Response.json({ instrument: built });
+    }
+    if (body.kind === "yahoo") {
+      const built = buildYahooInstrument({ name: body.name, symbol: body.symbol ?? body.root ?? body.code });
+      if ("error" in built) return Response.json({ error: built.error }, { status: 400 });
+      const listed = await lookupYahooSymbol(built.snapshotContract);
+      if ("error" in listed) return Response.json({ error: listed.error }, { status: 400 });
       return Response.json({ instrument: built });
     }
     if (body.kind === "okx") {
@@ -47,7 +57,7 @@ export async function POST(request: Request) {
       if ("error" in built) return Response.json({ error: built.error }, { status: 400 });
       return Response.json({ instrument: built, suggestedGroup: suggestedOkxGroup(root) });
     }
-    return Response.json({ error: "选择国内期货、A 股或 OKX 永续。" }, { status: 400 });
+    return Response.json({ error: "选择国内期货、A 股、外汇/指数/原油或 OKX 永续。" }, { status: 400 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "校验失败";
     return Response.json({ error: message }, { status: 400 });

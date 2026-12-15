@@ -11,8 +11,11 @@ import {
   formatSessionWhen,
   futuresGroupPlan,
   futuresInSession,
+  fxGroupPlan,
+  fxInSession,
   instrumentRefreshable,
   nextAShareOpen,
+  nextFxOpen,
   nextFuturesOpen,
   usCashOpen,
 } from "./sessions";
@@ -23,7 +26,18 @@ const at = (iso: string) => new Date(iso);
 
 describe("market groups", () => {
   it("splits the watchlist into futures, A shares, US swaps, crypto, and metals", () => {
-    expect(MARKET_GROUPS.map((group) => group.label)).toEqual(["国内期货", "A 股", "美股", "加密货币", "贵金属"]);
+    expect(MARKET_GROUPS.map((group) => group.label)).toEqual(["国内期货", "A 股", "美股", "加密货币", "贵金属", "外汇/指数/原油"]);
+    expect(instrumentsInGroup("fx").map((item) => item.root)).toEqual([
+      "EURUSD",
+      "GBPUSD",
+      "USDJPY",
+      "AUDUSD",
+      "NZDUSD",
+      "USDCHF",
+      "NQ",
+      "NIY",
+      "CL",
+    ]);
     expect(instrumentsInGroup("futures")).toHaveLength(17);
     expect(instrumentsInGroup("us").map((item) => item.root)).toEqual(["NVDA", "MSFT", "AAPL", "META", "ORCL"]);
     expect(instrumentsInGroup("crypto").map((item) => item.root)).toEqual(["BTC", "ETH"]);
@@ -133,6 +147,47 @@ describe("OKX session notes and quote clocks", () => {
     const bar = freshestBar({ "1H": [hour], "15m": [quarter] });
     expect(bar?.close).toBe(43652);
     expect(labelFromBar(bar!, at("2026-12-06T02:51:00+08:00"))).toBe("43652 · 02:45");
+  });
+});
+
+describe("FX, index and oil sessions", () => {
+  const saturdayMorning = at("2026-12-05T05:30:00+08:00");
+  const saturdayAfterClose = at("2026-12-05T06:10:00+08:00");
+  const sunday = at("2026-12-06T22:00:00+08:00");
+  const mondayBefore = at("2026-12-07T05:30:00+08:00");
+  const mondayOpen = at("2026-12-07T06:00:00+08:00");
+  const tuesdayMaintenance = at("2026-12-08T06:30:00+08:00");
+  const julyMondayEarly = at("2026-07-06T04:50:00+08:00");
+  const julyMondayOpen = at("2026-07-06T05:10:00+08:00");
+  const julySaturdayStill = at("2026-07-11T04:50:00+08:00");
+  const julySaturdayClosed = at("2026-07-11T05:10:00+08:00");
+
+  it("follows New York 17:00, which is 06:00 Shanghai in winter and 05:00 in summer", () => {
+    expect(fxInSession(saturdayMorning)).toBe(true);
+    expect(fxInSession(saturdayAfterClose)).toBe(false);
+    expect(fxInSession(sunday)).toBe(false);
+    expect(fxInSession(mondayBefore)).toBe(false);
+    expect(fxInSession(mondayOpen)).toBe(true);
+    expect(fxInSession(tuesdayMaintenance)).toBe(true);
+    expect(fxInSession(julyMondayEarly)).toBe(false);
+    expect(fxInSession(julyMondayOpen)).toBe(true);
+    expect(fxInSession(julySaturdayStill)).toBe(true);
+    expect(fxInSession(julySaturdayClosed)).toBe(false);
+  });
+
+  it("stops the group on the weekend and names the next Shanghai open", () => {
+    expect(fxGroupPlan(saturdayAfterClose).open).toBe(false);
+    expect(fxGroupPlan(saturdayAfterClose).ids).toEqual([]);
+    expect(fxGroupPlan(saturdayAfterClose).nextLabel).toBe("周一 06:00");
+    const winterOpen = nextFxOpen(saturdayAfterClose);
+    expect(winterOpen).not.toBeNull();
+    expect(formatSessionWhen(winterOpen!, saturdayAfterClose)).toBe("周一 06:00");
+    expect(fxGroupPlan(mondayOpen).open).toBe(true);
+    expect(fxGroupPlan(mondayOpen).ids).toContain("yf.EURUSD");
+    expect(fxGroupPlan(mondayOpen).ids).toContain("yf.CL");
+    expect(fxGroupPlan(julySaturdayClosed).nextLabel).toBe("周一 05:00");
+    expect(instrumentRefreshable(instrumentsInGroup("fx")[0]!, saturdayAfterClose, null)).toBe(false);
+    expect(instrumentRefreshable(instrumentsInGroup("fx")[0]!, mondayOpen, null)).toBe(true);
   });
 });
 

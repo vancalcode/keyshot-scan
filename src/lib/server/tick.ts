@@ -270,7 +270,7 @@ export async function runTick({
     const previousMoment = new Date(now.getTime() - 40 * 60 * 1000);
     // One tick after a session closes, scan it once more so the final closed
     // bar is included (that is how a stop-out/target lands on the board).
-    const justClosed = (["futures", "a_share", "us"] as const).filter(
+    const justClosed = (["futures", "a_share", "us", "fx"] as const).filter(
       (group) => !groups.includes(group) && tickGroupIds(group, previousMoment, universe).length > 0,
     );
     const scanGroups = coldStart ? MARKET_GROUPS.map((group) => group.id) : [...groups, ...justClosed];

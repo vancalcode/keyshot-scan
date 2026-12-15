@@ -12,6 +12,7 @@ import {
   feedIsStale,
   formatCountdown,
   futuresGroupPlan,
+  fxGroupPlan,
   usSwapCaution,
 } from "@/lib/sessions";
 import type { ArchiveRecord } from "@/lib/server/store";
@@ -101,6 +102,12 @@ function dueIds(
       if (now - (refreshedAt.a_share ?? 0) >= REFRESH_MS) ids.push(...plan.ids);
       continue;
     }
+    if (group.id === "fx") {
+      const plan = fxGroupPlan(moment, list);
+      if (!plan.open) continue;
+      if (now - (refreshedAt.fx ?? 0) >= REFRESH_MS) ids.push(...plan.ids);
+      continue;
+    }
     if (now - (refreshedAt[group.id] ?? 0) >= REFRESH_MS) {
       ids.push(...instrumentsInGroup(group.id, list).map((item) => item.id));
     }
@@ -113,6 +120,7 @@ function openIds(now: number, list: Instrument[]): string[] {
   return [
     ...futuresGroupPlan(moment, list).ids,
     ...aShareGroupPlan(moment, list).ids,
+    ...fxGroupPlan(moment, list).ids,
     ...instrumentsInGroup("us", list).map((item) => item.id),
     ...instrumentsInGroup("crypto", list).map((item) => item.id),
     ...instrumentsInGroup("metals", list).map((item) => item.id),
@@ -222,9 +230,16 @@ export function Workbench({
         for (const group of groups) {
           if (group === "futures" && !futuresGroupPlan(new Date(), scanningList).open) continue;
           if (group === "a_share" && !aShareGroupPlan(new Date(), scanningList).open) continue;
+          if (group === "fx" && !fxGroupPlan(new Date(), scanningList).open) continue;
           nextRefreshed[group] = stamped;
           const quotes = incoming.rows.filter((row) => rowGroup(row, scanningList) === group && row.quoteAtMs);
-          if (group !== "futures" && group !== "a_share" && quotes.length > 0 && quotes.every((row) => feedIsStale(row.quoteAtMs ?? null, stamped))) {
+          if (
+            group !== "futures" &&
+            group !== "a_share" &&
+            group !== "fx" &&
+            quotes.length > 0 &&
+            quotes.every((row) => feedIsStale(row.quoteAtMs ?? null, stamped))
+          ) {
             nextHalted[group] = stamped + FEED_RECHECK_MS;
           } else {
             delete nextHalted[group];
@@ -441,6 +456,7 @@ export function Workbench({
 
   const minute = Math.floor(now / 60_000);
   const futuresPlan = useMemo(() => futuresGroupPlan(new Date(minute * 60_000), list), [list, minute]);
+  const fxPlan = useMemo(() => fxGroupPlan(new Date(minute * 60_000), list), [list, minute]);
   const caution = useMemo(() => usSwapCaution(new Date(minute * 60_000)), [minute]);
 
   const visible = useMemo(() => {
@@ -465,6 +481,9 @@ export function Workbench({
     if (group === "a_share" && !aShareGroupPlan(new Date(), list).open) {
       const next = aShareGroupPlan(new Date(), list).nextLabel;
       return next ? `休市 · ${next}` : "休市";
+    }
+    if (group === "fx" && !fxPlan.open) {
+      return fxPlan.nextLabel ? `休市 · ${fxPlan.nextLabel}` : "休市";
     }
     if ((haltedUntil[group] ?? 0) > now) return "报价暂停";
     if (refreshing && (refreshedAt[group] == null || now - (refreshedAt[group] ?? 0) >= REFRESH_MS - 1000)) {
@@ -954,12 +973,13 @@ function AddInstrumentForm({
   onAdded: (instrument: Instrument) => void;
   onClose: () => void;
 }) {
-  const [kind, setKind] = useState<"futures" | "a_share" | "okx">("futures");
+  const [kind, setKind] = useState<"futures" | "a_share" | "okx" | "yahoo">("futures");
   const [name, setName] = useState("");
   const [venue, setVenue] = useState("SHFE");
   const [root, setRoot] = useState("");
   const [aShareCode, setAShareCode] = useState("");
   const [instId, setInstId] = useState("");
+  const [yahooSymbol, setYahooSymbol] = useState("");
   const [group, setGroup] = useState<MarketGroup | "">("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -976,7 +996,9 @@ function AddInstrumentForm({
             ? { kind, name, venue, root }
             : kind === "a_share"
               ? { kind, name, code: aShareCode }
-              : { kind, name, instId, group: group || null },
+              : kind === "yahoo"
+                ? { kind, name, symbol: yahooSymbol }
+                : { kind, name, instId, group: group || null },
         ),
       });
       const payload = (await response.json()) as { instrument?: Instrument; error?: string };
@@ -999,7 +1021,7 @@ function AddInstrumentForm({
         void submit();
       }}
     >
-      <div className="flex gap-1.5">
+      <div className="flex flex-wrap gap-1.5">
         <button
           type="button"
           onClick={() => setKind("futures")}
@@ -1027,6 +1049,15 @@ function AddInstrumentForm({
         >
           A 股
         </button>
+        <button
+          type="button"
+          onClick={() => setKind("yahoo")}
+          className={`rounded-lg border px-3 py-1.5 text-[13px] transition-colors ${
+            kind === "yahoo" ? "border-ink bg-ink text-paper" : "border-line text-muted hover:text-ink"
+          }`}
+        >
+          外汇/指数/原油
+        </button>
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <label className="text-[12px] text-muted">
@@ -1035,7 +1066,7 @@ function AddInstrumentForm({
             value={name}
             onChange={(event) => setName(event.target.value)}
             className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
-            placeholder={kind === "futures" ? "螺纹钢" : kind === "a_share" ? "贵州茅台" : "SOL"}
+            placeholder={kind === "futures" ? "螺纹钢" : kind === "a_share" ? "贵州茅台" : kind === "yahoo" ? "欧元美元" : "SOL"}
           />
         </label>
         {kind === "futures" ? (
@@ -1074,6 +1105,16 @@ function AddInstrumentForm({
               placeholder="600519 或 sh688981"
             />
           </label>
+        ) : kind === "yahoo" ? (
+          <label className="text-[12px] text-muted sm:col-span-2">
+            Yahoo 代码
+            <input
+              value={yahooSymbol}
+              onChange={(event) => setYahooSymbol(event.target.value)}
+              className="mt-1 w-full rounded-lg border border-line bg-bg px-3 py-1.5 text-[13px] text-ink outline-none transition-colors focus:border-muted/60"
+              placeholder="EURUSD=X、NQ=F、^N225 或 CL=F"
+            />
+          </label>
         ) : (
           <>
             <label className="text-[12px] text-muted">
@@ -1106,6 +1147,10 @@ function AddInstrumentForm({
       ) : kind === "a_share" ? (
         <p className="mt-3 text-[12px] leading-5 text-muted">
           支持沪深和北交所：6 开头上交所、0/3 开头深交所、8/4 开头北交所。创业板 300/301 与科创板 688/689 涨跌停 20%，主板 10%、北交所 30%。只做提示，不改硬规则；T+1 当日不能平。
+        </p>
+      ) : kind === "yahoo" ? (
+        <p className="mt-3 text-[12px] leading-5 text-muted">
+          先用 Yahoo 日内 K 线核对，对得上才加入，并跟其他自选一起自动扫描。A 股代码仍请走 A 股入口。指数和原油期货可能延迟，经纪商 CFD 会差几个点。
         </p>
       ) : (
         <p className="mt-3 text-[12px] leading-5 text-muted">BTC、ETH、XAU、XAG 和现有美股会自己归类。其余的要选分组。纳指和日经不会加入。</p>

@@ -3,6 +3,7 @@ import type { TickQuote } from "../quote";
 import { usCashOpen } from "../sessions";
 import { shanghaiDateParts } from "../time";
 import type { Bar, Instrument, Timeframe } from "../types";
+import { loadYahooBars } from "./yahoo";
 import {
   monthCodes,
   parseAShareHq,
@@ -125,6 +126,7 @@ export interface QuoteBundle {
 export const EMPTY_QUOTE_BUNDLE: QuoteBundle = { quotes: [], aShareQuotes: [], tickers: new Map() };
 
 export async function fetchQuoteBundle(instrument: Instrument, contract: string): Promise<QuoteBundle> {
+  if (instrument.kind === "yahoo") return EMPTY_QUOTE_BUNDLE;
   if (instrument.kind === "okx_swap") {
     const instId = instrument.okxInstId ?? contract;
     const tick = await fetchOkxTicker(instId);
@@ -167,6 +169,9 @@ export function contractFromQuotes(
   if (instrument.kind === "okx_swap") {
     return { code: instrument.okxInstId ?? instrument.snapshotContract, quality: "main", note: "OKX 永续，公开行情" };
   }
+  if (instrument.kind === "yahoo") {
+    return { code: instrument.snapshotContract, quality: "main", note: "Yahoo Finance 公开行情" };
+  }
   if (instrument.kind === "a_share") {
     return { code: instrument.snapshotContract, quality: "main", note: "A 股按代码直取，没有换月" };
   }
@@ -180,7 +185,9 @@ export async function resolveContract(
   instrument: Instrument,
   now: Date,
 ): Promise<{ code: string; quality: "main" | "degraded"; note: string }> {
-  if (instrument.kind === "okx_swap" || instrument.kind === "a_share") return contractFromQuotes(instrument, [], []);
+  if (instrument.kind === "okx_swap" || instrument.kind === "a_share" || instrument.kind === "yahoo") {
+    return contractFromQuotes(instrument, [], []);
+  }
   const codes = candidateCodes(instrument, now);
   try {
     const quotes = await fetchHq(codes);
@@ -235,6 +242,10 @@ export interface FeedBars {
   barsByTf: Partial<Record<Timeframe, Bar[]>>;
   missing: Timeframe[];
   notes: string[];
+  /** Symbol that actually returned bars, when a Yahoo fallback was used. */
+  contract?: string;
+  quality?: "main" | "degraded";
+  quote?: TickQuote;
 }
 
 export async function fetchBars(
@@ -243,6 +254,8 @@ export async function fetchBars(
   now: Date,
   cfg: ScanConfig = DEFAULT_CONFIG,
 ): Promise<FeedBars> {
+  if (instrument.kind === "yahoo") return loadYahooBars(instrument, now);
+
   const missing: Timeframe[] = [];
   const notes: string[] = [];
   const barsByTf: Partial<Record<Timeframe, Bar[]>> = {};

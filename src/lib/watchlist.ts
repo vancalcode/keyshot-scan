@@ -3,7 +3,9 @@ import type { Instrument } from "./types";
 /**
  * Final watchlist from design doc section 5. Nothing outside this list is scanned.
  * 沪金 / 沪银 are excluded on purpose; gold and silver are OKX XAU / XAG.
- * 焦炭 and 菜粕 stay off. No Nasdaq or Nikkei proxies. A-shares are added manually only — no invented tickers here.
+ * 焦炭 and 菜粕 stay off. Nasdaq and Nikkei are not OKX or domestic stand-ins;
+ * US Tech 100 and Japan 225 live on Yahoo in the 外汇/指数/原油 group.
+ * A-shares are added manually only — no invented tickers here.
  */
 export const WATCHLIST: Instrument[] = [
   { id: "fut.JD", name: "鸡蛋", venue: "DCE", kind: "futures", root: "JD", priority: "core", snapshotContract: "JD2701", contractQuality: "main" },
@@ -32,6 +34,15 @@ export const WATCHLIST: Instrument[] = [
   { id: "okx.AAPL", name: "AAPL", venue: "OKX", kind: "okx_swap", root: "AAPL", priority: "core", relatedGroup: "us_tech", snapshotContract: "AAPL-USDT-SWAP", contractQuality: "main", okxInstId: "AAPL-USDT-SWAP" },
   { id: "okx.META", name: "META", venue: "OKX", kind: "okx_swap", root: "META", priority: "core", relatedGroup: "us_tech", snapshotContract: "META-USDT-SWAP", contractQuality: "main", okxInstId: "META-USDT-SWAP" },
   { id: "okx.ORCL", name: "ORCL", venue: "OKX", kind: "okx_swap", root: "ORCL", priority: "core", relatedGroup: "us_tech", snapshotContract: "ORCL-USDT-SWAP", contractQuality: "main", okxInstId: "ORCL-USDT-SWAP" },
+  { id: "yf.EURUSD", name: "EUR/USD", venue: "YAHOO", kind: "yahoo", root: "EURUSD", priority: "core", snapshotContract: "EURUSD=X", contractQuality: "main", marketGroup: "fx" },
+  { id: "yf.GBPUSD", name: "GBP/USD", venue: "YAHOO", kind: "yahoo", root: "GBPUSD", priority: "core", snapshotContract: "GBPUSD=X", contractQuality: "main", marketGroup: "fx" },
+  { id: "yf.USDJPY", name: "USD/JPY", venue: "YAHOO", kind: "yahoo", root: "USDJPY", priority: "core", snapshotContract: "USDJPY=X", contractQuality: "main", marketGroup: "fx" },
+  { id: "yf.AUDUSD", name: "AUD/USD", venue: "YAHOO", kind: "yahoo", root: "AUDUSD", priority: "core", snapshotContract: "AUDUSD=X", contractQuality: "main", marketGroup: "fx" },
+  { id: "yf.NZDUSD", name: "NZD/USD", venue: "YAHOO", kind: "yahoo", root: "NZDUSD", priority: "core", snapshotContract: "NZDUSD=X", contractQuality: "main", marketGroup: "fx" },
+  { id: "yf.USDCHF", name: "USD/CHF", venue: "YAHOO", kind: "yahoo", root: "USDCHF", priority: "core", snapshotContract: "USDCHF=X", contractQuality: "main", marketGroup: "fx" },
+  { id: "yf.NQ", name: "US Tech 100", venue: "YAHOO", kind: "yahoo", root: "NQ", priority: "core", snapshotContract: "NQ=F", contractQuality: "main", marketGroup: "fx", yahooFallbacks: ["^NDX"], notes: "USTEC/NDX。主代码 NQ=F，备用 ^NDX" },
+  { id: "yf.NIY", name: "Japan 225", venue: "YAHOO", kind: "yahoo", root: "NIY", priority: "core", snapshotContract: "NIY=F", contractQuality: "main", marketGroup: "fx", yahooFallbacks: ["^N225"], notes: "JP225。主代码 NIY=F（CME，日内更完整），备用 ^N225" },
+  { id: "yf.CL", name: "Crude Oil", venue: "YAHOO", kind: "yahoo", root: "CL", priority: "core", snapshotContract: "CL=F", contractQuality: "main", marketGroup: "fx", notes: "WTI" },
 ];
 
 export function findInstrument(id: string): Instrument | undefined {
@@ -41,6 +52,9 @@ export function findInstrument(id: string): Instrument | undefined {
 export function contractBelongs(instrument: Instrument, code: string): boolean {
   if (instrument.kind === "okx_swap") return code === instrument.okxInstId;
   if (instrument.kind === "a_share") return code === instrument.snapshotContract;
+  if (instrument.kind === "yahoo") {
+    return code === instrument.snapshotContract || (instrument.yahooFallbacks ?? []).includes(code);
+  }
   if (code === `${instrument.root}0`) return true;
   if (!code.startsWith(instrument.root)) return false;
   return /^\d+$/.test(code.slice(instrument.root.length));

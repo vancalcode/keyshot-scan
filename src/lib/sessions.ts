@@ -173,18 +173,68 @@ export function aShareCaution(board: AShareBoard, now: Date): string | null {
   return aShareInSession(now) ? rule : `${rule} 现在不是 A 股交易时段。`;
 }
 
-export function usCashOpen(now: Date): boolean {
+function newYorkClock(date: Date): { weekday: number; minutes: number } {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(now);
+  }).formatToParts(date);
   const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
-  const weekday = WEEKDAY_INDEX[get("weekday")] ?? 0;
-  const minutes = Number(get("hour")) * 60 + Number(get("minute"));
+  return {
+    weekday: WEEKDAY_INDEX[get("weekday")] ?? 0,
+    minutes: Number(get("hour")) * 60 + Number(get("minute")),
+  };
+}
+
+export function usCashOpen(now: Date): boolean {
+  const { weekday, minutes } = newYorkClock(now);
   return weekday >= 1 && weekday <= 5 && minutes >= 9 * 60 + 30 && minutes < 16 * 60;
+}
+
+/**
+ * FX, index and oil week: Sunday 17:00 New York through Friday 17:00 New York.
+ * In Shanghai that is about Monday 05:00 (EDT) or 06:00 (EST) until Saturday
+ * at the same hour. The daily ~1h futures maintenance break stays inside the
+ * window, so a 5-minute poll does not stop for it.
+ */
+export function fxInSession(now: Date): boolean {
+  const { weekday, minutes } = newYorkClock(now);
+  if (weekday === 6) return false;
+  if (weekday === 0) return minutes >= 17 * 60;
+  if (weekday === 5) return minutes < 17 * 60;
+  return true;
+}
+
+export function nextFxOpen(now: Date): Date | null {
+  if (fxInSession(now)) return null;
+  let lo = now.getTime();
+  let hi = now.getTime() + 3 * 86_400_000;
+  if (!fxInSession(new Date(hi))) hi = now.getTime() + 6 * 86_400_000;
+  if (!fxInSession(new Date(hi))) return null;
+  while (hi - lo > 1000) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fxInSession(new Date(mid))) hi = mid;
+    else lo = mid;
+  }
+  return new Date(hi);
+}
+
+export function fxGroupPlan(
+  now: Date,
+  list: Instrument[] = WATCHLIST,
+): { open: boolean; nextLabel: string | null; ids: string[] } {
+  const rows = list.filter((item) => marketGroupOf(item) === "fx");
+  if (rows.length === 0) return { open: false, nextLabel: null, ids: [] };
+  if (fxInSession(now)) return { open: true, nextLabel: null, ids: rows.map((item) => item.id) };
+  const next = nextFxOpen(now);
+  return { open: false, nextLabel: next ? formatSessionWhen(next, now) : null, ids: [] };
+}
+
+export function fxCaution(now: Date): string | null {
+  if (fxInSession(now)) return null;
+  return "现在不是外汇、指数、原油的交易时段。大约周一 05:00 或 06:00 到周六同一时间（上海，随美东夏令时）。";
 }
 
 export function usSwapCaution(now: Date): string | null {
@@ -207,6 +257,7 @@ export function feedIsStale(quoteAtMs: number | null, nowMs: number): boolean {
 export function groupScanIds(group: MarketGroup, now: Date, list: Instrument[] = WATCHLIST): string[] {
   if (group === "futures") return futuresGroupPlan(now, list).ids;
   if (group === "a_share") return aShareGroupPlan(now, list).ids;
+  if (group === "fx") return fxGroupPlan(now, list).ids;
   return list.filter((item) => marketGroupOf(item) === group).map((item) => item.id);
 }
 
@@ -216,17 +267,19 @@ export function groupScanIds(group: MarketGroup, now: Date, list: Instrument[] =
  * Crypto and metals are 24×7 on OKX. US perps also trade overnight, but a
  * signal outside 09:30–16:00 New York is not an exchange-hours signal, so the
  * US group is gated on the cash session (same rule the detail page already
- * states). Futures and A-shares use the existing session models.
+ * states). FX, index and oil follow the New York week (Sun 17:00–Fri 17:00).
+ * Futures and A-shares use the existing session models.
  */
 export function tickGroupIds(group: MarketGroup, now: Date, list: Instrument[] = WATCHLIST): string[] {
   if (group === "futures") return futuresGroupPlan(now, list).ids;
   if (group === "a_share") return aShareGroupPlan(now, list).ids;
+  if (group === "fx") return fxGroupPlan(now, list).ids;
   if (group === "us") return usCashOpen(now) ? instrumentsInGroup("us", list).map((item) => item.id) : [];
   return instrumentsInGroup(group, list).map((item) => item.id);
 }
 
 /** Cheapest groups first so a slow futures scan cannot starve the 24×7 ones. */
-const TICK_GROUP_ORDER: MarketGroup[] = ["crypto", "metals", "us", "a_share", "futures"];
+const TICK_GROUP_ORDER: MarketGroup[] = ["crypto", "metals", "us", "fx", "a_share", "futures"];
 
 export function openGroups(now: Date, list: Instrument[] = WATCHLIST): MarketGroup[] {
   return TICK_GROUP_ORDER.filter((group) => tickGroupIds(group, now, list).length > 0);
@@ -240,6 +293,7 @@ export function instrumentRefreshable(instrument: Instrument, now: Date, quoteAt
   const group = marketGroupOf(instrument);
   if (group === "futures") return futuresInSession(instrument.root, now);
   if (group === "a_share") return aShareInSession(now);
+  if (group === "fx") return fxInSession(now);
   if (quoteAtMs != null && feedIsStale(quoteAtMs, now.getTime())) return false;
   return true;
 }

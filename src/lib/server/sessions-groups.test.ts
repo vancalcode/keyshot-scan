@@ -40,8 +40,13 @@ describe("background tick grouping", () => {
 
   it("orders open groups cheapest first and reports only 24×7 groups on weekends", () => {
     expect(openGroups(mondayMorning).slice(0, 2)).toEqual(["crypto", "metals"]);
+    expect(openGroups(mondayMorning)).toContain("fx");
     expect(openGroups(saturday)).toEqual(["crypto", "metals"]);
     expect(groupIsOpenAt("futures", saturday)).toBe(false);
+    expect(groupIsOpenAt("fx", saturday)).toBe(false);
+    expect(groupIsOpenAt("fx", mondayMorning)).toBe(true);
+    expect(tickGroupIds("fx", saturday)).toEqual([]);
+    expect(tickGroupIds("fx", mondayMorning)).toContain("yf.EURUSD");
     expect(groupIsOpenAt("crypto", saturday)).toBe(true);
   });
 });
